@@ -13,7 +13,7 @@
    meeting_id가 있으면 그 회의만 봅니다.
 
 2. answer
-   고른 글을 "회의 자료"로 붙이고, OpenAI에게
+   고른 글을 "회의 자료"로 붙이고, LLM(기본: 로컬 Ollama)에게
    "이 자료 안에 있는 내용으로만 한국어로 답하고, 없으면 모른다고 말하라"고 시킵니다.
    이렇게 근거 글을 먼저 모으고 그 안에서만 답하게 하는 흐름을
    RAG(Retrieval-Augmented Generation, 검색으로 보강한 생성)의 작은 형태라고 부릅니다.
@@ -31,7 +31,8 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from shared import config, db
+from shared import db, llm
+from shared.i18n import tr
 
 
 class ChatState(TypedDict, total=False):
@@ -97,37 +98,32 @@ def retrieve_node(state: ChatState) -> dict[str, Any]:
 
 
 def _llm_answer(question: str, context: str) -> str:
-    from openai import OpenAI
-
-    if not config.OPENAI_API_KEY:
-        raise RuntimeError("OPENAI_API_KEY가 없습니다. .env에 키를 설정한 뒤 서버를 다시 시작하세요.")
-
-    client = OpenAI(api_key=config.OPENAI_API_KEY)
-    material = context.strip() or "(저장된 회의 자료 없음)"
-    resp = client.chat.completions.create(
-        model=config.OPENAI_MODEL,
-        messages=[
+    material = context.strip() or tr("(저장된 회의 자료 없음)", "(no saved meeting material)")
+    return llm.chat(
+        [
             {
                 "role": "system",
-                "content": (
+                "content": tr(
                     "당신은 회의 어시스턴트입니다. 주어진 회의 자료 안에서만 한국어로 답하세요. "
-                    "자료에 없으면 모른다고 말하세요."
+                    "자료에 없으면 모른다고 말하세요.",
+                    "You are a meeting assistant. Answer in English, using only the meeting material given. "
+                    "If the material does not contain the answer, say you don't know. "
+                    "The material may be in Korean; answer in English anyway.",
                 ),
             },
             {
                 "role": "user",
-                "content": f"질문: {question}\n\n회의 자료:\n{material}",
+                "content": tr(
+                    f"질문: {question}\n\n회의 자료:\n{material}",
+                    f"Question: {question}\n\nMeeting material:\n{material}",
+                ),
             },
         ],
     )
-    answer = (resp.choices[0].message.content or "").strip()
-    if not answer:
-        raise RuntimeError("OpenAI 응답이 비어 있습니다.")
-    return answer
 
 
 def answer_node(state: ChatState) -> dict[str, Any]:
-    """retrieve가 넣어 둔 context 안에서만 답합니다. 키가 없으면 여기서 예외가 납니다."""
+    """retrieve가 넣어 둔 context 안에서만 답합니다. LLM에 닿지 못하면 여기서 예외가 납니다."""
     question = state.get("question") or ""
     context = state.get("context") or ""
     return {
@@ -162,7 +158,7 @@ def run_chat(
     meeting_id: int | None = None,
     session_id: str = "default",
 ) -> dict[str, Any]:
-    """Answer from stored meetings. The reply always comes from OpenAI."""
+    """Answer from stored meetings. The reply always comes from the configured LLM."""
     db.init_db()
     db.add_chat_message(session_id, "user", question, meeting_id=meeting_id)
     final = get_chat_graph().invoke(

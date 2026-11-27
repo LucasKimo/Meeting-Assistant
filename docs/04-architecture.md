@@ -4,8 +4,8 @@
 
 ```
 ┌────────────┐  HTTP  ┌─────────────────────┐
-│  Gradio    │───────►│ Backend :8000       │
-│  :7860     │        │ FastAPI + LangGraph │
+│  Web UI    │───────►│ Backend :8000       │
+│  :5180     │        │ FastAPI + LangGraph │
 └─────┬──────┘        └──────────┬──────────┘
       │                          │
       │ /transcribe              │ SQLite

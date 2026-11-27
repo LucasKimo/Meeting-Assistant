@@ -57,7 +57,25 @@ def _format_ts(seconds: float) -> str:
     return f"{m:02d}:{s:02d}"
 
 
-def diarize_segments(wav16k: np.ndarray) -> list[dict[str, Any]]:
+# pyannote's speaker-diarization pipeline runs these steps in order; the hook tells us which
+# one is running and, for the long ones, how many items are done.
+_DIARIZE_STEPS = ("segmentation", "speaker_counting", "embeddings", "discrete_diarization")
+
+
+def _pyannote_hook(on_fraction):
+    seen: list[str] = []
+
+    def hook(step_name, step_artifact, file=None, total=None, completed=None):  # noqa: ANN001
+        if step_name not in seen:
+            seen.append(step_name)
+        index = _DIARIZE_STEPS.index(step_name) if step_name in _DIARIZE_STEPS else len(seen) - 1
+        inner = (completed / total) if total and completed is not None else 1.0
+        on_fraction(min(0.99, (index + inner) / len(_DIARIZE_STEPS)))
+
+    return hook
+
+
+def diarize_segments(wav16k: np.ndarray, on_fraction=None) -> list[dict[str, Any]]:
     """pyannote로 '누가 언제 말했는지'만 구합니다. text 칸은 아직 없습니다.
 
     waveform은 (채널, 샘플) 모양이라 모노 1차원 배열 앞에 채널 축을 하나 붙입니다.
@@ -67,7 +85,17 @@ def diarize_segments(wav16k: np.ndarray) -> list[dict[str, Any]]:
 
     pipeline = model_hub.get_diarizer()
     waveform = torch.from_numpy(wav16k).unsqueeze(0).float()
-    annotation = pipeline({"waveform": waveform, "sample_rate": 16000})
+    if on_fraction is not None:
+        output = pipeline({"waveform": waveform, "sample_rate": 16000}, hook=_pyannote_hook(on_fraction))
+    else:
+        output = pipeline({"waveform": waveform, "sample_rate": 16000})
+    # pyannote.audio 4.x returns DiarizeOutput; its exclusive_speaker_diarization has no
+    # overlapping turns, which is what transcription wants. Older versions return the Annotation.
+    annotation = (
+        getattr(output, "exclusive_speaker_diarization", None)
+        or getattr(output, "speaker_diarization", None)
+        or output
+    )
 
     segments: list[dict[str, Any]] = []
     for turn, _, speaker in annotation.itertracks(yield_label=True):
@@ -100,7 +128,7 @@ def _merge_adjacent(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def asr_chunked(wav16k: np.ndarray, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def asr_chunked(wav16k: np.ndarray, segments: list[dict[str, Any]], on_progress=None) -> list[dict[str, Any]]:
     """화자 구간마다 파형을 잘라 Qwen3에 한꺼번에 넘기고, 글자를 구간에 붙입니다.
 
     샘플 위치 = 초 * 16000. 너무 짧은 조각은 모델에 넣지 않습니다.
@@ -135,21 +163,18 @@ def asr_chunked(wav16k: np.ndarray, segments: list[dict[str, Any]]) -> list[dict
     if not audio_chunks:
         return []
 
-    asr = model_hub.get_asr()
-    results = asr.transcribe(audio=audio_chunks, language=config.ASR_LANGUAGE)
+    texts = model_hub.transcribe_audio(audio_chunks, on_progress=on_progress)
 
     out: list[dict[str, Any]] = []
-    for seg, res in zip(valid, results):
-        text = (getattr(res, "text", None) or str(res) or "").strip()
+    for seg, text in zip(valid, texts):
         if text:
             out.append({**seg, "text": text})
     return out
 
 
 def asr_full(wav16k: np.ndarray) -> str:
-    asr = model_hub.get_asr()
-    results = asr.transcribe(audio=[(wav16k, 16000)], language=config.ASR_LANGUAGE)
-    return (getattr(results[0], "text", None) or "").strip()
+    texts = model_hub.transcribe_audio([(wav16k, 16000)])
+    return texts[0] if texts else ""
 
 
 def to_utterances(segments_with_text: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -172,17 +197,35 @@ def to_utterances(segments_with_text: list[dict[str, Any]]) -> list[dict[str, An
     return utterances
 
 
-def transcribe_file(path: str) -> dict[str, Any]:
+def transcribe_file(path: str, report=None) -> dict[str, Any]:
     wav = load_audio_16k(path)
-    return _run_pipeline(wav)
+    return _run_pipeline(wav, report)
 
 
-def _run_pipeline(wav16k: np.ndarray) -> dict[str, Any]:
+def _run_pipeline(wav16k: np.ndarray, report=None) -> dict[str, Any]:
+    """report(percent, message) 를 주면 단계별 진행률(0~100)을 알립니다.
+
+    구간: 화자분리 모델 준비 0~5, 화자분리 5~45, Qwen3 로드 45~55, 전사 55~98.
+    """
+    from shared.i18n import tr
+
+    say = report or (lambda percent, message=None: None)
     if wav16k.size == 0:
         raise ValueError("오디오가 비어 있습니다.")
 
-    segments = diarize_segments(wav16k)
-    with_text = asr_chunked(wav16k, segments)
+    say(1, tr("화자분리 모델 준비 중…", "Preparing the diarization model…"))
+    model_hub.get_diarizer()
+    segments = diarize_segments(
+        wav16k, on_fraction=lambda f: say(5 + 40 * f, tr("화자를 나누는 중…", "Splitting speakers…"))
+    )
+
+    def on_asr(stage: str, fraction: float) -> None:
+        if stage == "load":
+            say(45 + 10 * fraction, tr("Qwen3-ASR 모델 불러오는 중…", "Loading Qwen3-ASR…"))
+        else:
+            say(55 + 43 * fraction, tr("받아 적는 중…", "Transcribing…"))
+
+    with_text = asr_chunked(wav16k, segments, on_progress=on_asr)
     utterances = to_utterances(with_text)
     return {
         "utterances": utterances,

@@ -18,6 +18,13 @@ def _int(name: str, default: int) -> int:
     return int(raw)
 
 
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _float(name: str, default: float) -> float:
     raw = os.getenv(name)
     if raw is None or raw.strip() == "":
@@ -30,8 +37,6 @@ BACKEND_HOST = os.getenv("BACKEND_HOST", "127.0.0.1")
 BACKEND_PORT = _int("BACKEND_PORT", 8000)
 ASR_HOST = os.getenv("ASR_HOST", "127.0.0.1")
 ASR_PORT = _int("ASR_PORT", 8001)
-GRADIO_HOST = os.getenv("GRADIO_HOST", "127.0.0.1")
-GRADIO_PORT = _int("GRADIO_PORT", 7860)
 
 BACKEND_URL = os.getenv("BACKEND_URL", f"http://{BACKEND_HOST}:{BACKEND_PORT}")
 ASR_URL = os.getenv("ASR_URL", f"http://{ASR_HOST}:{ASR_PORT}")
@@ -54,30 +59,64 @@ DIARIZE_MODEL_PATH = os.getenv(
     "DIARIZE_MODEL_PATH", "pyannote/speaker-diarization-community-1"
 )
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
+# ASR_BACKEND: Qwen3-ASR 실행 방식.
+#   transformers (기본): PyTorch + Hugging Face Transformers. Windows에서 동작합니다.
+#     qwen-asr는 transformers==4.57.6을 고정하므로, 메인 .venv(transformers 5.x)를 건드리지 않게
+#     QWEN_ASR_LIBS 폴더에 따로 설치하고 ASR 프로세스만 그 폴더를 앞에 둡니다(asr/app/core/qwen_env.py).
+#   vllm: Qwen3ASRModel.LLM(...) 경로. Linux + vLLM 전용.
+ASR_BACKEND = os.getenv("ASR_BACKEND", "transformers").strip().lower()
+QWEN_ASR_LIBS = Path(os.getenv("QWEN_ASR_LIBS", str(ROOT_DIR / ".qwen-asr-libs")))
+ASR_DTYPE = os.getenv("ASR_DTYPE", "bfloat16").strip().lower()
+# ASR_KEEP_LOADED: false(기본)면 전사가 끝날 때마다 Qwen3를 GPU에서 내립니다.
+#   8GB GPU에서는 Qwen3(약 4.7GB)와 Ollama(약 6.5GB)가 함께 올라갈 수 없기 때문입니다.
+ASR_KEEP_LOADED = _bool("ASR_KEEP_LOADED", False)
+# FINAL_ASR: 회의 종료 때 실시간(Whisper) 발화를 저장된 음성으로 Qwen3가 다시 받아 적을지.
+FINAL_ASR = _bool("FINAL_ASR", True)
+# KEEP_LIVE_AUDIO: false(기본)면 최종 전사가 성공한 뒤 그 회의의 음성 파일을 지우고
+#   목소리 등록 녹음(화자 구분에 필요)만 남깁니다. true면 문장 음성도 남깁니다.
+KEEP_LIVE_AUDIO = _bool("KEEP_LIVE_AUDIO", False)
 GPU_MEMORY_UTILIZATION = _float("GPU_MEMORY_UTILIZATION", 0.55)
 MAX_MODEL_LEN = _int("MAX_MODEL_LEN", 4096)
-ASR_LANGUAGE = os.getenv("ASR_LANGUAGE", "Korean")
+# 파일 전사(Qwen3-ASR) 언어. "English" | "Korean" 등
+ASR_LANGUAGE = os.getenv("ASR_LANGUAGE", "English")
 MIN_SEGMENT_SEC = _float("MIN_SEGMENT_SEC", 0.8)
 MERGE_GAP_SEC = _float("MERGE_GAP_SEC", 0.5)
 
 # ── LangGraph / LLM / Slack ────────────────────────────────────
-# OPENAI_*: 요약·결정·액션·챗봇 답변. 그래프가 매 노드에서 이 키로 Chat Completions를 부릅니다.
+# LLM_PROVIDER: 요약·결정·액션·챗봇 답변에 쓸 LLM. 기본은 로컬 Ollama.
+#   ollama: OLLAMA_BASE_URL(OpenAI 호환 /v1)의 OLLAMA_MODEL. 키가 필요 없습니다.
+#   openai: OPENAI_API_KEY + OPENAI_MODEL.
+#   둘 다 shared/llm.py가 openai SDK의 Chat Completions로 부릅니다.
 # SLACK_WEBHOOK_URL: Incoming Webhook 주소 (https://hooks.slack.com/services/...).
 #   발급: api.slack.com/apps → Create New App → Incoming Webhooks On
 #   → Add New Webhook to Workspace → 채널 선택 → URL을 .env에만 붙여 넣고 Backend 재시작.
-#   채팅·깃에 붙이지 않습니다. MCP 도구가 아니라 Gradio/Backend 슬랙 API가 이 값을 읽습니다.
+#   채팅·깃에 붙이지 않습니다. MCP 도구가 아니라 Backend 슬랙 API가 이 값을 읽습니다.
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.6-luna")
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1").strip()
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma4:12b").strip()
+LLM_TIMEOUT_SEC = _float("LLM_TIMEOUT_SEC", 300.0)  # 로컬 모델은 느릴 수 있습니다
+# 한 번의 답에서 만들 최대 토큰 수. 로컬 모델이 같은 말을 반복하며 끝나지 않는 것을 막습니다.
+LLM_MAX_TOKENS = _int("LLM_MAX_TOKENS", 1500)
+LLM_MODEL = OLLAMA_MODEL if LLM_PROVIDER == "ollama" else OPENAI_MODEL
+# DEFAULT_LANG: 화면이 X-Lang 헤더를 보내지 않을 때(MCP, curl 등) 오류 문구·챗봇 답·분석 결과의 언어. ko | en
+DEFAULT_LANG = os.getenv("DEFAULT_LANG", "ko").strip().lower()[:2] or "ko"
 SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "").strip()
+# SLACK_WEB_CHANNELS: 웹 화면(챗봇 탭)에서 웹훅 채널을 등록·삭제할 수 있게 할지.
+#   로그인이 없으므로 인터넷에 공개할 때는 false로 두세요(보내기·목록 조회는 계속 됩니다).
+SLACK_WEB_CHANNELS = _bool("SLACK_WEB_CHANNELS", True)
 
 # ── 실시간 회의: 목소리 지문 + Whisper ─────────────────────────
 # 파일 업로드용 pyannote/Qwen3와 별도입니다.
 # SPEAKER_EMBEDDING_MODEL이 목소리를 벡터로 만들고, 코사인 유사도가
 # SPEAKER_MATCH_THRESHOLD 이상인 등록 이름을 붙입니다. 글자는 WHISPER_MODEL이 만듭니다.
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "openai/whisper-small")
+# 실시간 인식 언어: "english" | "korean" | "auto"(문장마다 감지). 목소리 등록 문장도 이 언어로 바뀝니다.
+WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "english").strip().lower()
 SPEAKER_EMBEDDING_MODEL = os.getenv(
     "SPEAKER_EMBEDDING_MODEL", "hbredin/wespeaker-voxceleb-resnet34-LM"
 )
 SPEAKER_MATCH_THRESHOLD = _float("SPEAKER_MATCH_THRESHOLD", 0.5)
-VOICE_DIR = ROOT_DIR / "data" / "voices"
+VOICE_DIR = Path(os.getenv("VOICE_DIR", str(ROOT_DIR / "data" / "voices")))  # 목소리 등록·실시간 발화 음성
 VOICE_DIR.mkdir(parents=True, exist_ok=True)

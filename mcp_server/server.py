@@ -61,7 +61,7 @@ Cursor에 이 서버를 붙이는 방법
 MCP는 Cursor가 회의를 "읽고 분석"하는 통로입니다.
 슬랙은 그 결과를 사람 채널에 "메시지로 올리는" 통로입니다.
 슬랙 전송 도구는 이 MCP 서버에 없습니다.
-Gradio 4번 탭 → Backend POST /api/v1/meetings/{id}/slack
+웹 화면(web/) → Backend POST /api/v1/meetings/{id}/slack
 → backend/app/slack_export.py 가 Incoming Webhook으로 보냅니다.
 
 Incoming Webhook은 슬랙이 발급하는 비밀 주소입니다.
@@ -82,9 +82,8 @@ Incoming Webhook은 슬랙이 발급하는 비밀 주소입니다.
    .env.example 의 빈 칸이 그 자리입니다. 실제 값은 .env 에만 둡니다.
 7. Backend는 시작할 때 .env 를 읽습니다. 값을 바꾼 뒤에는
    python -m backend.app.main 을 다시 실행합니다.
-8. Gradio(python frontend/app.py)의 4번 탭에서 회의를 고르고
-   "선택 회의를 슬랙으로 보내기"를 누르거나,
-   "이 회의 슬랙으로 보내줘"라고 입력합니다.
+8. 웹 화면(web/, python scripts/run_all.py)에서 회의를 고르고
+   슬랙 보내기 버튼을 누릅니다.
 9. 채널에 *요약* *결정* *액션* 이 보이면 성공입니다.
    "SLACK_WEBHOOK_URL이 없습니다"가 나오면 6~7단계를 다시 확인합니다.
    슬랙이 403/404를 주면 웹훅이 취소됐거나 주소가 잘린 경우이니 4단계부터 다시 만듭니다.
@@ -112,7 +111,7 @@ mcp = FastMCP(
         "류지 프로젝트 회의 어시스턴트 MCP 서버입니다. "
         "회의 목록 조회, 회의록 검색, 요약/액션아이템 분석, 회의 챗봇 질문을 도구로 제공합니다. "
         "슬랙 전송은 이 서버의 도구가 아닙니다. "
-        "회의 결과를 채널에 올리려면 .env의 SLACK_WEBHOOK_URL과 Gradio의 슬랙 버튼을 사용합니다."
+        "회의 결과를 채널에 올리려면 .env의 SLACK_WEBHOOK_URL과 웹 화면의 슬랙 버튼을 사용합니다."
     ),
 )
 
@@ -174,7 +173,7 @@ def search_meetings(query: str) -> str:
 
 @mcp.tool()
 def analyze_meeting(meeting_id: int) -> str:
-    """회의록을 OpenAI로 분석해 요약·결정사항·액션아이템을 생성하고 저장합니다."""
+    """회의록을 LLM(기본: 로컬 Ollama)으로 분석해 요약·결정사항·액션아이템을 생성하고 저장합니다."""
     data = _backend_post(
         "/api/v1/meetings/analyze",
         {"meeting_id": meeting_id},
@@ -203,7 +202,7 @@ def create_meeting(title: str, participants: str = "", agenda: str = "") -> str:
 
 @mcp.tool()
 def ask_meeting(question: str, meeting_id: int = 0) -> str:
-    """저장된 회의록을 근거로 OpenAI가 질문에 답합니다. meeting_id가 0이면 전체 회의를 검색합니다."""
+    """저장된 회의록을 근거로 LLM이 질문에 답합니다. meeting_id가 0이면 전체 회의를 검색합니다."""
     payload: dict[str, Any] = {
         "question": question,
         "session_id": "mcp",

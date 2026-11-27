@@ -74,9 +74,3 @@
 | 65–80 | ASR 파이프라인 / (가능 시) 오디오 전사 |
 | 80–90 | MCP `ask_meeting` + 과제 안내 |
 
-## 1.8 기술 미니 예제
-
-본편 전에 하나씩 연습하려면 [`examples/`](../examples/) 폴더를 사용합니다.
-
-- Gradio, FastAPI, LangGraph, Qwen3 ASR, pyannote, MCP, SQLite
-- 각 폴더에 설치 모듈·설정·실행법·연습 과제가 있습니다.

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from shared.config import DATABASE_PATH, VOICE_DIR
+from shared.i18n import tr
 
 KST = timezone(timedelta(hours=9))
 
@@ -95,6 +96,18 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
                 sources TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        # 웹에서 등록한 슬랙 Incoming Webhook. webhook_url은 비밀 값이라
+        # API 응답에는 backend/app/slack_export.py가 가린 형태로만 내보냅니다.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS slack_channels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                webhook_url TEXT NOT NULL,
                 created_at TEXT NOT NULL
             )
             """
@@ -190,7 +203,8 @@ def delete_meeting(meeting_id: int) -> bool:
 
     AUTOINCREMENT는 지운 번호를 다시 쓰지 않으려고 sqlite_sequence 표에
     지금까지의 최대 번호를 기억합니다. 회의가 하나도 남지 않으면 그 기록을 지워
-    다음 회의가 1번부터 시작하게 합니다. 이때 '전체 회의' 범위의 챗봇 대화도
+    다음 회의가 1번부터 시작하게 합니다. 회의가 남아 있으면 그 기록을 남은 회의의
+    최대 번호로 낮춰, 다음 번호가 건너뛰지 않게 합니다. 이때 '전체 회의' 범위의 챗봇 대화도
     지웁니다. 남겨 두면 근거로 적힌 옛 회의 번호가 새 회의를 가리키게 되기 때문입니다.
     """
     with connect() as conn:
@@ -205,6 +219,13 @@ def delete_meeting(meeting_id: int) -> bool:
             conn.execute(
                 "DELETE FROM sqlite_sequence "
                 "WHERE name IN ('meetings', 'voice_profiles', 'chat_messages')"
+            )
+        else:
+            # 다음 회의 번호를 "남은 회의 중 가장 큰 번호 + 1"로 맞춥니다.
+            # 지운 회의가 마지막 번호였다면 그 번호를 다시 씁니다(중간 번호는 비어 있을 수 있음).
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq = (SELECT MAX(id) FROM meetings) "
+                "WHERE name = 'meetings'"
             )
     shutil.rmtree(Path(VOICE_DIR) / str(meeting_id), ignore_errors=True)
     return True
@@ -359,6 +380,46 @@ def add_chat_message(
     }
 
 
+def list_chat_sessions(limit: int = 50) -> list[dict[str, Any]]:
+    """대화 목록(최근 순). 제목은 그 세션의 첫 질문입니다. 웹 사이드바가 씁니다."""
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                c.session_id AS session_id,
+                MAX(c.id) AS last_id,
+                MAX(c.created_at) AS updated_at,
+                COUNT(*) AS message_count,
+                (
+                    SELECT f.content FROM chat_messages f
+                    WHERE f.session_id = c.session_id AND f.role = 'user'
+                    ORDER BY f.id LIMIT 1
+                ) AS title
+            FROM chat_messages c
+            GROUP BY c.session_id
+            ORDER BY last_id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [
+        {
+            "session_id": row["session_id"],
+            "title": (row["title"] or "").strip(),
+            "updated_at": row["updated_at"],
+            "message_count": row["message_count"],
+        }
+        for row in rows
+    ]
+
+
+def delete_chat_session(session_id: str) -> int:
+    """한 대화의 메시지를 모두 지웁니다. 지운 개수를 돌려줍니다."""
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
+        return int(cur.rowcount or 0)
+
+
 def list_chat_messages(session_id: str, limit: int = 50) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
@@ -384,3 +445,51 @@ def list_chat_messages(session_id: str, limit: int = 50) -> list[dict[str, Any]]
             }
         )
     return items
+
+
+# ── 슬랙 채널 (웹에서 등록한 Incoming Webhook) ──────────────────
+
+
+def list_slack_channels() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, name, webhook_url, created_at FROM slack_channels ORDER BY id"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_slack_channel(channel_id: int) -> Optional[dict[str, Any]]:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT id, name, webhook_url, created_at FROM slack_channels WHERE id = ?",
+            (channel_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+class DuplicateChannelError(ValueError):
+    """같은 이름의 슬랙 채널이 이미 있을 때 (API는 409)."""
+
+
+def add_slack_channel(name: str, webhook_url: str) -> dict[str, Any]:
+    """이름이 이미 있으면 DuplicateChannelError. 주소 형식 검사는 호출하는 쪽(slack_export)이 합니다."""
+    try:
+        with connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO slack_channels (name, webhook_url, created_at) VALUES (?, ?, ?)",
+                (name, webhook_url, now_kst()),
+            )
+            channel_id = int(cur.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateChannelError(
+            tr(f"'{name}' 이름의 채널이 이미 있습니다.", f"A channel named '{name}' already exists.")
+        ) from exc
+    channel = get_slack_channel(channel_id)
+    assert channel is not None
+    return channel
+
+
+def delete_slack_channel(channel_id: int) -> bool:
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM slack_channels WHERE id = ?", (channel_id,))
+        return cur.rowcount > 0

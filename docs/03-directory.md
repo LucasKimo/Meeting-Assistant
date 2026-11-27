@@ -14,8 +14,7 @@ FINAL_PROJECT/
 │   ├── 04-architecture.md
 │   └── 05-origin.md
 │
-├── frontend/
-│   └── app.py                 # Gradio UI
+├── web/                       # React + TypeScript UI (Vite)
 │
 ├── backend/
 │   └── app/
@@ -56,7 +55,7 @@ FINAL_PROJECT/
 
 | 수업판 | 원본 |
 |--------|------|
-| `frontend/app.py` | 이전 React 화면 |
+| `web/` | 이전 React 화면 |
 | `backend/app/graph/*` | 이전 LangGraph 백엔드 |
 | `asr/app/core/models.py` | 이전 ASR 서버 `core/models.py` |
 | `asr/app/services/pipeline.py` | offline diarization + chunked ASR |

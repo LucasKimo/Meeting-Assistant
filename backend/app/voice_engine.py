@@ -39,9 +39,16 @@ from typing import Any
 import numpy as np
 
 from shared import config, db
+from shared.i18n import tr
 from shared.prompts import ENROLL_PROMPT
 
+class NotReadyError(ValueError):
+    """참가자 목소리 등록이 끝나지 않았을 때 (API는 409)."""
+
+
 _lock = threading.Lock()
+# 모델 추론은 한 번에 하나씩. 중간 인식(partial)과 확정 인식이 동시에 GPU를 쓰지 않게 합니다.
+_infer_lock = threading.Lock()
 _embedder: Any = None
 _whisper: Any = None
 
@@ -120,7 +127,7 @@ def get_whisper():
 def _as_float(wav: np.ndarray) -> np.ndarray:
     audio = np.asarray(wav, dtype=np.float32).reshape(-1)
     if audio.size == 0:
-        raise ValueError("녹음이 비어 있습니다.")
+        raise ValueError(tr("녹음이 비어 있습니다.", "The recording is empty."))
     if float(np.max(np.abs(audio))) > 1.5:
         audio = audio / 32768.0
     return audio
@@ -143,17 +150,26 @@ def embed_wave(wav: np.ndarray) -> list[float]:
 
     audio = _as_float(wav)
     if audio.size < 16000 * 0.6:
-        raise ValueError("녹음이 너무 짧습니다. 안내 문장을 끝까지 읽어 주세요.")
+        raise ValueError(
+            tr("녹음이 너무 짧습니다. 안내 문장을 끝까지 읽어 주세요.", "The recording is too short. Read the whole sentence.")
+        )
     if _rms(audio) < 0.008:
-        raise ValueError("목소리가 거의 들리지 않습니다. 마이크를 가까이 하고 다시 읽어 주세요.")
+        raise ValueError(
+            tr(
+                "목소리가 거의 들리지 않습니다. 마이크를 가까이 하고 다시 읽어 주세요.",
+                "The voice is barely audible. Move closer to the microphone and read again.",
+            )
+        )
     audio = _peak_norm(audio)
     tensor = torch.from_numpy(np.ascontiguousarray(audio)).view(1, 1, -1)
-    vector = np.asarray(get_embedder()(tensor)[0], dtype=np.float32)
+    embedder = get_embedder()
+    with _infer_lock:
+        vector = np.asarray(embedder(tensor)[0], dtype=np.float32)
     if not np.isfinite(vector).all():
-        raise RuntimeError("목소리 특징을 만들지 못했습니다. 다시 녹음해 주세요.")
+        raise RuntimeError(tr("목소리 특징을 만들지 못했습니다. 다시 녹음해 주세요.", "Could not build a voice print. Please record again."))
     norm = float(np.linalg.norm(vector))
     if norm <= 0:
-        raise RuntimeError("목소리 특징이 비어 있습니다. 다시 녹음해 주세요.")
+        raise RuntimeError(tr("목소리 특징이 비어 있습니다. 다시 녹음해 주세요.", "The voice print is empty. Please record again."))
     return (vector / norm).astype(np.float32).tolist()
 
 
@@ -169,7 +185,8 @@ def _cosine(left: list[float], right: list[float]) -> float:
 def match_speaker(meeting_id: int, wav: np.ndarray) -> tuple[str, float]:
     """등록된 벡터 중 코사인 유사도가 가장 높은 이름을 고릅니다. 임계값 미만이면 미확인입니다."""
     current = embed_wave(wav)
-    best_name = "미확인"
+    unknown = tr("미확인", "Unknown")
+    best_name = unknown
     best_score = -1.0
     for profile in db.list_voice_embeddings(meeting_id):
         score = _cosine(current, profile["embedding"])
@@ -177,7 +194,7 @@ def match_speaker(meeting_id: int, wav: np.ndarray) -> tuple[str, float]:
             best_name = str(profile["speaker"])
             best_score = score
     if best_score < config.SPEAKER_MATCH_THRESHOLD:
-        return "미확인", best_score
+        return unknown, best_score
     return best_name, best_score
 
 
@@ -235,14 +252,17 @@ def _has_speech(wav: np.ndarray) -> bool:
 def transcribe(wav: np.ndarray) -> str:
     audio = _peak_norm(_as_float(wav))
     pipe = get_whisper()
-    result = pipe(
-        {"array": audio, "sampling_rate": 16000},
-        generate_kwargs={
-            "language": "korean",
+    with _infer_lock:
+        generate_kwargs: dict[str, Any] = {
             "task": "transcribe",
             "condition_on_prev_tokens": False,
-        },
-    )
+        }
+        if config.WHISPER_LANGUAGE != "auto":
+            generate_kwargs["language"] = config.WHISPER_LANGUAGE
+        result = pipe(
+            {"array": audio, "sampling_rate": 16000},
+            generate_kwargs=generate_kwargs,
+        )
     return _usable_text(str(result.get("text") or ""))
 
 
@@ -257,13 +277,13 @@ def registration_view(meeting_id: int) -> dict[str, Any] | None:
 def enroll(meeting_id: int, speaker: str, wav: np.ndarray) -> dict[str, Any]:
     meeting = db.get_meeting(meeting_id)
     if not meeting:
-        raise ValueError("회의를 찾을 수 없습니다.")
+        raise ValueError(tr("회의를 찾을 수 없습니다.", "Meeting not found."))
     name = speaker.strip()
     participants = list(meeting.get("participants") or [])
     if not name:
-        raise ValueError("참가자를 선택하세요.")
+        raise ValueError(tr("참가자를 선택하세요.", "Choose a participant."))
     if name not in participants:
-        raise ValueError("이 회의 참가자 중에서 선택하세요.")
+        raise ValueError(tr("이 회의 참가자 중에서 선택하세요.", "Choose one of this meeting's participants."))
     embedding = embed_wave(wav)
     folder = Path(config.VOICE_DIR) / str(meeting_id)
     folder.mkdir(parents=True, exist_ok=True)
@@ -289,13 +309,18 @@ def enroll(meeting_id: int, speaker: str, wav: np.ndarray) -> dict[str, Any]:
 def transcribe_live(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
     view = registration_view(meeting_id)
     if view is None:
-        raise ValueError("회의를 찾을 수 없습니다.")
+        raise ValueError(tr("회의를 찾을 수 없습니다.", "Meeting not found."))
     if not view["ready"]:
-        raise ValueError("모든 참가자 목소리를 등록한 뒤 실시간 회의를 시작하세요.")
+        raise NotReadyError(
+            tr(
+                "모든 참가자 목소리를 등록한 뒤 실시간 회의를 시작하세요.",
+                "Enroll every participant's voice before starting the live meeting.",
+            )
+        )
     if not _has_speech(wav):
         return {
             "skipped": True,
-            "reason": "말소리가 거의 없어서 건너뛰었습니다.",
+            "reason": tr("말소리가 거의 없어서 건너뛰었습니다.", "Skipped: almost no speech."),
             "transcript": db.get_meeting(meeting_id).get("transcript") or [],  # type: ignore[union-attr]
         }
     speaker, score = match_speaker(meeting_id, wav)
@@ -303,12 +328,22 @@ def transcribe_live(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
     if not text:
         return {
             "skipped": True,
-            "reason": "이번 구간에서는 문장을 인식하지 못했습니다.",
+            "reason": tr("이번 구간에서는 문장을 인식하지 못했습니다.", "No sentence was recognized in this part."),
             "speaker": speaker,
             "score": round(score, 3),
             "transcript": db.get_meeting(meeting_id).get("transcript") or [],  # type: ignore[union-attr]
         }
     updated = db.append_utterance(meeting_id, speaker, text)
+    # Keep this utterance's audio so the meeting-end pass (final_asr.py) can re-transcribe it
+    # with Qwen3-ASR while keeping the speaker and timestamp from now.
+    last = ((updated or {}).get("transcript") or [None])[-1]
+    if last and last.get("text") == text.strip():
+        try:
+            from backend.app import final_asr
+
+            final_asr.save_live_clip(meeting_id, int(last["seq"]), _as_float(wav))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[voice] could not save live clip: {exc}")
     print(
         f"[voice] live meeting={meeting_id} speaker={speaker} "
         f"score={score:.3f} text={text[:40]}"
@@ -320,6 +355,35 @@ def transcribe_live(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
         "score": round(score, 3),
         "transcript": (updated or {}).get("transcript") or [],
     }
+
+
+def transcribe_partial(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
+    """말하는 도중의 중간 인식. 회의록에 저장하지 않고 화면 표시용으로만 돌려줍니다.
+
+    브라우저가 아직 끝나지 않은 발화를 1초 남짓마다 보내면, 지금까지의 글자와
+    추정 화자를 돌려줍니다. 발화가 끝나면 transcribe_live()가 확정본을 저장합니다.
+    """
+    view = registration_view(meeting_id)
+    if view is None:
+        raise ValueError(tr("회의를 찾을 수 없습니다.", "Meeting not found."))
+    if not view["ready"]:
+        raise NotReadyError(
+            tr(
+                "모든 참가자 목소리를 등록한 뒤 실시간 회의를 시작하세요.",
+                "Enroll every participant's voice before starting the live meeting.",
+            )
+        )
+    if not _has_speech(wav):
+        return {"text": "", "speaker": None, "score": None}
+    speaker: str | None = None
+    score: float | None = None
+    if _as_float(wav).size >= 16000:  # 1초 이상일 때만 화자를 추정합니다
+        try:
+            speaker, best = match_speaker(meeting_id, wav)
+            score = round(best, 3)
+        except ValueError:
+            speaker = None
+    return {"text": transcribe(wav), "speaker": speaker, "score": score}
 
 
 def _write_wav(path: Path, wav: np.ndarray) -> None:

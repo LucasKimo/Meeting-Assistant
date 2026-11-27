@@ -1,0 +1,34 @@
+# Qwen3-ASR 1.7B on Windows: PyTorch + Hugging Face Transformers (no vLLM)
+#
+# qwen-asr 0.0.6 pins transformers==4.57.6, but the main .venv has transformers 5.x and
+# huggingface_hub 2.x for Whisper and pyannote. Installing it into .venv would downgrade them.
+# So these go into a separate folder that only the ASR process puts first on its import path
+# (asr/app/core/qwen_env.py). PyTorch CUDA is shared from .venv.
+#
+# Install (PowerShell, from the project root, with .venv already set up):
+#   .\.venv\Scripts\python.exe -m pip install --target .qwen-asr-libs --no-deps --only-binary=:all: -r requirements-qwen-asr.txt
+#
+# --no-deps keeps pip from pulling a second torch/numpy into the folder.
+# gradio and flask (qwen-asr's demo CLIs) are left out on purpose; recognition does not import them.
+qwen-asr==0.0.6
+transformers==4.57.6
+huggingface_hub==0.36.2
+tokenizers==0.22.2
+accelerate==1.12.0
+qwen-omni-utils==0.0.9
+librosa
+numba
+llvmlite
+soxr
+lazy-loader
+pooch
+decorator
+msgpack
+platformdirs
+nagisa==0.2.11
+dyNET38==2.2
+soynlp==0.0.493
+sox
+av
+psutil
+six

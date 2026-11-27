@@ -1,4 +1,4 @@
-"""Pydantic schemas shared across Backend / ASR / MCP / Gradio."""
+"""Pydantic schemas shared across Backend / ASR / MCP / Web."""
 
 from __future__ import annotations
 
@@ -46,6 +46,16 @@ class ChatRequest(BaseModel):
     session_id: str = "default"
 
 
+class ChatMessageCreate(BaseModel):
+    """웹 채팅이 직접 만든 메시지(슬래시 명령, /help, 슬랙 전송 결과)를 대화 기록에 남길 때 씁니다.
+
+    role: "user"(사용자가 친 명령) 또는 "app"(앱의 응답). LLM 답변("assistant")은 /api/v1/chat이 남깁니다.
+    """
+
+    role: str = Field(..., pattern="^(user|app)$")
+    content: str = Field(..., min_length=1, max_length=8000)
+
+
 class HealthResponse(BaseModel):
     status: str
     service: str
@@ -58,3 +68,17 @@ class TranscribeResponse(BaseModel):
     mode: str
     message: str = ""
     segment_count: int = 0
+
+
+class SlackChannelCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=50)
+    webhook_url: str = Field(..., min_length=1, max_length=300)
+
+
+class SlackSendRequest(BaseModel):
+    channel_id: Optional[int] = None  # None이면 .env의 기본 채널
+
+
+class SlackMessageRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=3000)
+    channel_id: Optional[int] = None  # None이면 .env의 기본 채널

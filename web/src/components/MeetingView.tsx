@@ -1,0 +1,89 @@
+import type { Meeting, Utterance } from "../types";
+
+export function TranscriptList({ utterances, empty }: { utterances?: Utterance[]; empty?: string }) {
+  if (!utterances || utterances.length === 0) {
+    return <p className="muted">{empty ?? "No speech recognized yet."}</p>;
+  }
+  return (
+    <ol className="transcript">
+      {utterances.map((u) => (
+        <li key={`${u.seq}-${u.speaker}`}>
+          {u.timestamp && <time>{u.timestamp}</time>}
+          <strong>{u.speaker}</strong>
+          <span>{u.text}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function MeetingView({ meeting }: { meeting: Meeting }) {
+  const meta = meeting.analysis_meta;
+  const none = "(none)";
+  return (
+    <article className="meeting">
+      <header>
+        <h3>
+          <span className="muted">#{meeting.id}</span> {meeting.title}
+        </h3>
+        <span className={`badge status-${meeting.status}`}>{meeting.status}</span>
+      </header>
+      <dl className="facts">
+        <dt>{"Participants"}</dt>
+        <dd>{meeting.participants.join(", ") || none}</dd>
+        <dt>{"Agenda"}</dt>
+        <dd>{meeting.agenda || none}</dd>
+        <dt>{"Created / updated"}</dt>
+        <dd>
+          {meeting.created_at} / {meeting.updated_at}
+        </dd>
+        {meta && (
+          <>
+            <dt>{"Summary engine"}</dt>
+            <dd>
+              <code>{meta.engine}</code> · accuracy <code>{meta.accuracy_score}</code>
+            </dd>
+          </>
+        )}
+      </dl>
+
+      {meeting.summary && (
+        <section>
+          <h4>{"Summary"}</h4>
+          <p className="prewrap">{meeting.summary}</p>
+        </section>
+      )}
+      {meeting.decisions && meeting.decisions.length > 0 && (
+        <section>
+          <h4>{"Decisions"}</h4>
+          <ul>
+            {meeting.decisions.map((d, i) => (
+              <li key={i}>{d}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {meeting.action_items && meeting.action_items.length > 0 && (
+        <section>
+          <h4>{"Action items"}</h4>
+          <ul className="actions">
+            {meeting.action_items.map((a, i) => (
+              <li key={i}>
+                <span className="badge">{a.status ?? "open"}</span>
+                <strong>{a.assignee ?? "?"}</strong> {a.task}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {meeting.transcript && meeting.transcript.length > 0 && (
+        <details>
+          <summary>
+            {`Transcript (${meeting.transcript.length} utterances)`}
+          </summary>
+          <TranscriptList utterances={meeting.transcript} />
+        </details>
+      )}
+    </article>
+  );
+}

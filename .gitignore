@@ -12,9 +12,6 @@ __pycache__/
 # Runtime data
 data/*.db
 data/uploads/
-examples/07-sqlite/demo.db
-examples/04-qwen3-asr/speakers/
-examples/05-pyannote/speakers/
 *.log
 
 # OS / IDE
@@ -22,3 +19,8 @@ examples/05-pyannote/speakers/
 Thumbs.db
 .idea/
 .vscode/
+
+# Qwen3-ASR packages installed apart from .venv (see requirements-qwen-asr.txt)
+.qwen-asr-libs/
+# Voice enrollment and live utterance recordings (personal voice data)
+data/voices/

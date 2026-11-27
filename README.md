@@ -4,7 +4,7 @@
 
 | 구성요소 | 기술 |
 |----------|------|
-| Frontend | **Gradio** |
+| Frontend | **React + TypeScript** (Vite, `web/`) |
 | Backend | **FastAPI + LangGraph** (분석 + 회의 챗봇) |
 | ASR | **Qwen3 ASR + pyannote** diarization |
 | Tooling | **MCP** server |
@@ -20,21 +20,24 @@ pip install -r requirements.txt
 # pip install qwen-asr vllm torch torchaudio pyannote.audio
 
 copy .env.example .env
-# HF_TOKEN, OPENAI_API_KEY, 모델 경로를 .env에 설정
+# HF_TOKEN, 모델 경로를 .env에 설정
+# LLM은 기본으로 로컬 Ollama(gemma4:12b)를 씁니다: ollama pull gemma4:12b
+# OpenAI를 쓰려면 LLM_PROVIDER=openai, OPENAI_API_KEY=sk-...
 
-# 한 번에 실행 (Backend :8000, ASR :8001, Gradio :7860)
+# 웹 프론트엔드 의존성 (Node.js 20+ 필요, 처음 한 번)
+cd web; npm install; cd ..
+
+# 한 번에 실행 (Backend :8000, ASR :8001, Web :5180)
 python scripts/run_all.py
 # 종료는 Ctrl+C. 세 프로세스를 함께 멈춥니다.
 
 # 터미널을 나눠 실행할 때
 python -m backend.app.main     # :8000
 python -m asr.app.main         # :8001
-python frontend/app.py         # :7860
+cd web; npm run dev           # :5180 (/api → :8000, /asr → :8001 프록시)
 ```
 
 문서: [`docs/`](docs/)
-
-기술별 미니 예제(설치·설명·실행 포함): [`examples/`](examples/)
 
 ## 파이프라인
 
