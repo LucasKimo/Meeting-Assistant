@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import { BrandMark, Icon } from "./components/Icon";
+import { NavMenu } from "./components/NavMenu";
 import { Status, fail, info, ok, type StatusMsg } from "./components/Status";
 import { AnalyzePage } from "./pages/AnalyzePage";
 import { ChatPage } from "./pages/ChatPage";
 import { ListPage } from "./pages/ListPage";
 import { SetupPage } from "./pages/SetupPage";
+import { RecurringPage } from "./pages/RecurringPage";
+import { SpeakersPage } from "./pages/SpeakersPage";
 import { TranscriptPage } from "./pages/TranscriptPage";
-import type { Meeting } from "./types";
+import type { Meeting, Series } from "./types";
 
 // Routes: "/" is the chatbot; every other section has its own URL.
 // All pages stay mounted and are only hidden, so leaving a page keeps a running live
 // recording, the chat conversation, analysis results and in-flight requests.
 const PAGES = [
+  { id: "recurring", path: "/recurring" },
   { id: "setup", path: "/live" },
+  { id: "speakers", path: "/speakers" },
   { id: "transcript", path: "/upload" },
   { id: "analyze", path: "/summary" },
   { id: "list", path: "/meetings" },
@@ -40,22 +45,42 @@ export default function App() {
   // Bumped when any page changes a meeting, so other pages re-read it from the backend.
   const [rev, setRev] = useState(0);
   const onUpdated = useCallback(() => setRev((r) => r + 1), []);
+  // "Start new session" on a recurring meeting: the live setup opens with it attached.
+  const [sessionFor, setSessionFor] = useState<Series | null>(null);
+  // True while the Live meeting page is making a new meeting that does not exist yet.
+  // Steps 2-3 then stay empty instead of showing (and recording into) the last selected meeting.
+  const [draftNew, setDraftNew] = useState(false);
+  // Bumped on every "new meeting" so step 1 starts from an empty form.
+  const [draftKey, setDraftKey] = useState(0);
+  const startNewMeeting = useCallback((series: Series | null) => {
+    setSessionFor(series);
+    setDraftNew(true);
+    setDraftKey((k) => k + 1);
+    setConfirmDelete(false);
+  }, []);
 
   const labels: Record<Route, string> = {
     home: "Chat",
+    recurring: "Recurring",
     setup: "Live meeting",
+    speakers: "Speakers",
     transcript: "Upload",
     analyze: "Summary",
     list: "Meetings",
   };
   const titles: Record<PageId, string> = {
+    recurring: "Recurring meetings",
     setup: "Live meeting",
+    speakers: "Speakers",
     transcript: "New meeting from a recording",
     analyze: "Meeting summary",
     list: "All meetings",
   };
   const blurbs: Record<PageId, string> = {
+    recurring:
+      "A recurring meeting groups its sessions. After each session, tasks are compared with the ones it is already tracking.",
     setup: "Create a meeting, enroll voices, and transcribe live from the mic.",
+    speakers: "Register a person and their voice once, then pick them in any new meeting.",
     transcript: "Upload a recording; speakers are separated and saved as a new meeting.",
     analyze: "Pull the summary, decisions and action items out of the transcript.",
     list: "Every meeting so far, at a glance.",
@@ -126,7 +151,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const selected = meetings.find((m) => m.id === selectedId) ?? null;
+  const drafting = route === "setup" && draftNew;
+  const selected = drafting ? null : (meetings.find((m) => m.id === selectedId) ?? null);
 
   async function doDelete() {
     if (!selected) return;
@@ -143,7 +169,8 @@ export default function App() {
   }
 
   const isHome = route === "home";
-  const NAV: Route[] = ["home", "setup", "transcript", "analyze", "list"];
+  // Header: Chat · Meeting ▾ (Recurring, Live meeting, Upload, Speakers) · Summary · Meetings
+  const MEETING_MENU: PageId[] = ["recurring", "setup", "transcript", "speakers"];
 
   return (
     <div className="app">
@@ -158,16 +185,32 @@ export default function App() {
             <span className="brand-name">Meeting Recap</span>
           </a>
           <nav className="top-nav" aria-label={"Main"}>
-            {NAV.map((id) => (
+            <a {...linkProps("home")} className="nav-link" aria-current={route === "home" ? "page" : undefined}>
+              {labels.home}
+            </a>
+            <NavMenu
+              label={"Meeting"}
+              items={MEETING_MENU.map((id) => ({
+                key: id,
+                label: labels[id],
+                current: route === id,
+                ...linkProps(id),
+              }))}
+            />
+            {(["analyze", "list"] as const).map((id) => (
               <a key={id} {...linkProps(id)} className="nav-link" aria-current={route === id ? "page" : undefined}>
                 {labels[id]}
               </a>
             ))}
           </nav>
           <div className="header-actions">
-            <a className="btn-dark" {...linkProps("setup")}>
+            <a
+              className="btn-dark"
+              {...linkProps("setup")}
+              onClickCapture={() => startNewMeeting(null)}
+            >
               <Icon name="mic" size={16} />
-              {"New meeting"}
+              {"New one-off meeting"}
             </a>
           </div>
         </div>
@@ -195,13 +238,22 @@ export default function App() {
               <label className="context-select">
                 <span className="eyebrow">{"Current meeting"}</span>
                 <select
-                  value={selectedId ?? ""}
+                  value={drafting ? "" : (selectedId ?? "")}
                   onChange={(e) => {
-                    setSelectedId(e.target.value ? Number(e.target.value) : null);
+                    if (e.target.value) {
+                      setSelectedId(Number(e.target.value));
+                      setDraftNew(false);
+                    } else if (route === "setup") {
+                      startNewMeeting(sessionFor);
+                    }
                     setConfirmDelete(false);
                   }}
                 >
-                  {meetings.length === 0 && <option value="">{"(no meetings)"}</option>}
+                  {route === "setup" ? (
+                    <option value="">{"New meeting — not created yet"}</option>
+                  ) : (
+                    meetings.length === 0 && <option value="">{"(no meetings)"}</option>
+                  )}
                   {meetings.map((m) => (
                     <option key={m.id} value={m.id}>
                       #{m.id} · {m.title}
@@ -264,8 +316,35 @@ export default function App() {
                 <p className="section-blurb">{blurbs[id]}</p>
               </div>
               {id === "setup" && (
-                <SetupPage meetingId={selectedId} rev={rev} onUpdated={onUpdated} onCreated={(m) => refresh(m.id)} />
+                <SetupPage
+                  meetingId={draftNew ? null : selectedId}
+                  rev={rev}
+                  onUpdated={onUpdated}
+                  onCreated={async (m) => {
+                    setDraftNew(false);
+                    await refresh(m.id);
+                    onUpdated();
+                  }}
+                  sessionFor={sessionFor}
+                  onSessionForChange={setSessionFor}
+                  draftKey={draftKey}
+                />
               )}
+              {id === "recurring" && (
+                <RecurringPage
+                  rev={rev}
+                  onUpdated={onUpdated}
+                  onStartSession={(s) => {
+                    startNewMeeting(s);
+                    go("setup");
+                  }}
+                  onOpenSession={async (meetingId) => {
+                    await refresh(meetingId);
+                    go("analyze");
+                  }}
+                />
+              )}
+              {id === "speakers" && <SpeakersPage rev={rev} onUpdated={onUpdated} />}
               {id === "transcript" && (
                 <TranscriptPage
                   onCreated={async (m) => {

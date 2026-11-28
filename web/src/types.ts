@@ -52,11 +52,136 @@ export interface Meeting {
   analysis_meta?: AnalysisMeta;
   /** Meeting-end re-transcription with Qwen3-ASR (only on /finish responses). */
   final_asr?: FinalAsr;
+  /** Recurring meeting id; null for a one-off meeting. */
+  series_id?: number | null;
+  /** Set on single-meeting responses when the meeting is a session of a recurring meeting. */
+  series?: SessionInfo | null;
+}
+
+// ───── Recurring meetings (backend: shared/task_store.py, backend/app/task_tracking.py) ─────
+
+export interface SessionInfo {
+  id: number;
+  name: string;
+  session_no: number;
+}
+
+export interface Series {
+  id: number;
+  name: string;
+  description: string;
+  created_at: string;
+  session_count?: number;
+  last_session_at?: string | null;
+  open_tasks?: number;
+}
+
+export interface SessionSummary {
+  id: number;
+  session_no: number;
+  title: string;
+  status: string;
+  created_at: string;
+  summary: string;
+  utterances: number;
+}
+
+/** An utterance looked up in the stored transcript (never text written by the model). */
+export interface Evidence {
+  seq: number;
+  speaker: string | null;
+  timestamp: string | null;
+  text: string | null;
+}
+
+export type TaskField = "assignee" | "due" | "status";
+
+export interface TaskHistoryEntry {
+  meeting_id: number;
+  session_no: number | null;
+  field: TaskField;
+  kind: "created" | "changed";
+  old_value: string | null;
+  new_value: string | null;
+  raw_text: string | null;
+  speaker: string | null;
+  evidence: Evidence[];
+}
+
+export interface TrackedTask {
+  id: number;
+  series_id: number;
+  title: string;
+  assignee: string | null;
+  due_date: string | null;
+  status: "open" | "done";
+  created_meeting_id: number;
+  created_session_no?: number | null;
+  history?: TaskHistoryEntry[];
+}
+
+export interface SeriesDetail extends Omit<Series, "open_tasks"> {
+  sessions: SessionSummary[];
+  open_tasks: TrackedTask[];
+  done_tasks: TrackedTask[];
+}
+
+export interface SessionChange {
+  task_id: number;
+  task_title: string;
+  field: TaskField;
+  kind: "created" | "changed";
+  old_value: string | null;
+  new_value: string | null;
+  raw_text: string | null;
+  speaker: string | null;
+  evidence: Evidence[];
+  current: TrackedTask | null;
+}
+
+export interface SessionReview {
+  task_id: number | null;
+  task_title: string | null;
+  candidate_ids: number[];
+  title: string;
+  field: TaskField | null;
+  proposed_value: string | null;
+  raw_text: string | null;
+  reason_code: string;
+  speaker: string | null;
+  evidence: Evidence[];
+}
+
+export interface SessionChanges {
+  series: SessionInfo | null;
+  /** True once change detection has run for this session. */
+  tracked: boolean;
+  changes: SessionChange[];
+  reviews: SessionReview[];
+}
+
+/** A speaker saved once on the Speakers page, independent of any meeting. */
+export interface SpeakerProfile {
+  id: number;
+  /** Unique ID chosen at registration (e.g. "lucas-kim"); tells apart people with the same name. */
+  speaker_key: string;
+  name: string;
+  created_at: string;
+}
+
+/** A saved speaker linked to one meeting; label is the name used in that meeting's transcript. */
+export interface MeetingSpeaker {
+  id: number;
+  speaker_key: string;
+  name: string;
+  label: string;
 }
 
 export interface VoiceRegistration {
   participants: string[];
   registered: string[];
+  /** Saved speakers chosen for this meeting (no recording needed). */
+  profiles: MeetingSpeaker[];
   ready: boolean;
   prompt: string;
 }

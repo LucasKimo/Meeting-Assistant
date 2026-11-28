@@ -306,6 +306,65 @@ def enroll(meeting_id: int, speaker: str, wav: np.ndarray) -> dict[str, Any]:
     return view
 
 
+SPEAKER_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,49}$")
+
+
+def profile_dir() -> Path:
+    """저장 화자 녹음 폴더. 회의 폴더(숫자 이름)와 겹치지 않고, 회의 삭제와 무관합니다."""
+    return Path(config.VOICE_DIR) / "profiles"
+
+
+def normalize_speaker_key(speaker_key: str) -> str:
+    key = speaker_key.strip().lower()
+    if not SPEAKER_KEY_RE.match(key):
+        raise ValueError(
+            tr(
+                "화자 ID는 영문 소문자·숫자로 시작하고 영문 소문자, 숫자, '.', '_', '-'만 쓸 수 있습니다 (2~50자). 예: lucas-kim",
+                "A speaker ID is 2–50 characters: lowercase letters, digits, '.', '_' or '-', "
+                "starting with a letter or digit. e.g. lucas-kim",
+            )
+        )
+    return key
+
+
+def enroll_profile(name: str, speaker_key: str, wav: np.ndarray) -> dict[str, Any]:
+    """회의 없이 화자를 저장합니다.
+
+    순서: 입력 검사 → 중복 ID 검사 → 임베딩 → 녹음 저장 → DB INSERT.
+    임베딩이 실패하면 아무것도 저장하지 않고, INSERT가 실패하면 녹음 파일을 지웁니다.
+    그래서 실패한 등록은 선택 가능한 화자로 남지 않습니다.
+    """
+    clean_name = re.sub(r"\s+", " ", name).strip()
+    if not clean_name:
+        raise ValueError(tr("이름을 입력하세요.", "Enter a name."))
+    if len(clean_name) > 50:
+        raise ValueError(tr("이름은 50자 이내로 입력하세요.", "Keep the name to 50 characters or fewer."))
+    key = normalize_speaker_key(speaker_key)
+    if db.speaker_key_exists(key):
+        raise db._duplicate_speaker(key)
+    embedding = embed_wave(wav)
+    folder = profile_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{_safe_name(key)}.wav"
+    _write_wav(path, _peak_norm(_as_float(wav)))
+    try:
+        profile = db.add_speaker_profile(key, clean_name, ENROLL_PROMPT, str(path), embedding)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    print(f"[voice] saved speaker profile key={key} name={clean_name}")
+    return profile
+
+
+def delete_profile(profile_id: int) -> bool:
+    removed = db.delete_speaker_profile(profile_id)
+    if not removed:
+        return False
+    if removed.get("audio_path"):
+        Path(removed["audio_path"]).unlink(missing_ok=True)
+    return True
+
+
 def transcribe_live(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
     view = registration_view(meeting_id)
     if view is None:

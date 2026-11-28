@@ -2,13 +2,16 @@
 
 이론 — 왜 SQLite인가
 ---------------------
-서버 프로세스마다 따로 띄운 MySQL이 없어도, data/ryuzy.db 파일 하나로
+서버 프로세스마다 따로 띄운 MySQL이 없어도, data/meeting.db 파일 하나로
 회의 CRUD가 됩니다. 수업·로컬 실행에서 설치 대상을 줄이기 위한 선택입니다.
 
-표는 세 개입니다.
-  meetings        회의 메타데이터, 발화(transcript), 요약, 결정, 액션
-  voice_profiles  참가자 이름과 목소리 임베딩(실수 리스트)
-  chat_messages   챗봇 세션의 질문·답·근거 회의
+주요 표:
+  meetings          회의 메타데이터, 발화(transcript), 요약, 결정, 액션
+  voice_profiles    그 회의에서만 쓰는 참가자 이름과 목소리 임베딩(실수 리스트)
+  speaker_profiles  회의와 무관하게 저장해 둔 화자(이름, 고유 ID, 임베딩)
+  meeting_speakers  회의 ↔ 저장 화자 연결 (그 회의의 매칭 후보가 됨)
+  chat_messages     챗봇 세션의 질문·답·근거 회의
+  slack_channels    웹에서 등록한 슬랙 웹훅
 
 transcript, decisions, action_items, embedding은 표 칸을 늘리지 않고
 JSON 문자열로 넣습니다. 읽을 때 json.loads, 쓸 때 json.dumps입니다.
@@ -28,6 +31,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from shared import task_store
 from shared.config import DATABASE_PATH, VOICE_DIR
 from shared.i18n import tr
 
@@ -100,6 +104,32 @@ def init_db(db_path: Optional[Path] = None) -> None:
             )
             """
         )
+        # 회의와 무관하게 한 번 등록해 두는 화자. speaker_key는 사람마다 고유한 ID라
+        # 이름이 같은 두 사람도 구분됩니다. 임베딩 형식은 voice_profiles와 같습니다.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS speaker_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                speaker_key TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                prompt TEXT NOT NULL DEFAULT '',
+                audio_path TEXT NOT NULL DEFAULT '',
+                embedding TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        # 회의에 고른 저장 화자. label은 그 회의 회의록에 찍히는 이름입니다.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS meeting_speakers (
+                meeting_id INTEGER NOT NULL,
+                profile_id INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                PRIMARY KEY (meeting_id, profile_id)
+            )
+            """
+        )
         # 웹에서 등록한 슬랙 Incoming Webhook. webhook_url은 비밀 값이라
         # API 응답에는 backend/app/slack_export.py가 가린 형태로만 내보냅니다.
         conn.execute(
@@ -112,6 +142,9 @@ def init_db(db_path: Optional[Path] = None) -> None:
             )
             """
         )
+        # 정기 회의 · 추적 할 일 · 변경 이력 (shared/task_store.py). 기존 표는 건드리지 않고
+        # meetings에 series_id 칸만 더합니다(NULL = 일반 회의).
+        task_store.init_schema(conn)
 
 
 def _row_to_meeting(row: sqlite3.Row) -> dict[str, Any]:
@@ -127,6 +160,7 @@ def _row_to_meeting(row: sqlite3.Row) -> dict[str, Any]:
         "action_items": json.loads(row["action_items"] or "[]"),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        "series_id": row["series_id"] if "series_id" in row.keys() else None,
     }
 
 
@@ -135,17 +169,25 @@ def create_meeting(
     participants: list[str] | None = None,
     agenda: str = "",
     db_path: Optional[Path] = None,
+    speaker_links: list[tuple[int, str]] | None = None,
+    status: str = "draft",
+    series_id: Optional[int] = None,
 ) -> dict[str, Any]:
+    """speaker_links: (저장 화자 id, 이 회의에서의 label). 회의와 같은 트랜잭션에 넣습니다."""
     ts = now_kst()
     with connect(db_path) as conn:
         cur = conn.execute(
             """
-            INSERT INTO meetings (title, participants, agenda, status, created_at, updated_at)
-            VALUES (?, ?, ?, 'draft', ?, ?)
+            INSERT INTO meetings (title, participants, agenda, status, created_at, updated_at, series_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (title, json.dumps(participants or [], ensure_ascii=False), agenda, ts, ts),
+            (title, json.dumps(participants or [], ensure_ascii=False), agenda, status, ts, ts, series_id),
         )
         meeting_id = int(cur.lastrowid)
+        conn.executemany(
+            "INSERT INTO meeting_speakers (meeting_id, profile_id, label) VALUES (?, ?, ?)",
+            [(meeting_id, pid, label) for pid, label in (speaker_links or [])],
+        )
     return get_meeting(meeting_id, db_path=db_path)  # type: ignore[return-value]
 
 
@@ -212,9 +254,14 @@ def delete_meeting(meeting_id: int) -> bool:
         if cur.rowcount == 0:
             return False
         conn.execute("DELETE FROM voice_profiles WHERE meeting_id = ?", (meeting_id,))
+        conn.execute("DELETE FROM meeting_speakers WHERE meeting_id = ?", (meeting_id,))
         conn.execute("DELETE FROM chat_messages WHERE meeting_id = ?", (meeting_id,))
+        # 이 회차가 남긴 할 일 이력을 지우고, 남은 이력으로 현재값을 다시 계산합니다.
+        task_store.drop_session(conn, meeting_id, now_kst())
+        # speaker_profiles(저장 화자)는 회의에 속하지 않으므로 여기서 지우지 않습니다.
         if conn.execute("SELECT COUNT(*) FROM meetings").fetchone()[0] == 0:
             conn.execute("DELETE FROM voice_profiles")
+            conn.execute("DELETE FROM meeting_speakers")
             conn.execute("DELETE FROM chat_messages")
             conn.execute(
                 "DELETE FROM sqlite_sequence "
@@ -293,14 +340,23 @@ def list_voice_profiles(meeting_id: int) -> list[dict[str, Any]]:
 
 
 def list_voice_embeddings(meeting_id: int) -> list[dict[str, Any]]:
+    """이 회의의 매칭 후보: 회의별 등록 + 이 회의에 고른 저장 화자(label 이름으로).
+
+    다른 회의에서만 고른 저장 화자는 여기 들어오지 않습니다.
+    """
     with connect() as conn:
         rows = conn.execute(
             """
             SELECT speaker, embedding
             FROM voice_profiles
             WHERE meeting_id = ?
+            UNION ALL
+            SELECT ms.label AS speaker, sp.embedding AS embedding
+            FROM meeting_speakers ms
+            JOIN speaker_profiles sp ON sp.id = ms.profile_id
+            WHERE ms.meeting_id = ?
             """,
-            (meeting_id,),
+            (meeting_id, meeting_id),
         ).fetchall()
     return [
         {"speaker": row["speaker"], "embedding": json.loads(row["embedding"])}
@@ -312,16 +368,136 @@ def voice_registration(meeting_id: int) -> dict[str, Any] | None:
     meeting = get_meeting(meeting_id)
     if not meeting:
         return None
-    profiles = list_voice_profiles(meeting_id)
-    registered = [item["speaker"] for item in profiles]
+    linked = list_meeting_speakers(meeting_id)
+    registered = [item["speaker"] for item in list_voice_profiles(meeting_id)]
+    for item in linked:
+        if item["label"] not in registered:
+            registered.append(item["label"])
     participants = list(meeting.get("participants") or [])
     ready = bool(participants) and all(name in registered for name in participants)
     return {
         "meeting_id": meeting_id,
         "participants": participants,
         "registered": registered,
+        "profiles": linked,
         "ready": ready,
     }
+
+
+# ── 저장 화자 (회의와 무관) ─────────────────────────────────────
+
+
+class DuplicateSpeakerError(ValueError):
+    """같은 화자 ID가 이미 있을 때 (API는 409)."""
+
+
+def _duplicate_speaker(speaker_key: str) -> DuplicateSpeakerError:
+    return DuplicateSpeakerError(
+        tr(
+            f"화자 ID '{speaker_key}'는 이미 등록되어 있습니다. 다른 ID를 쓰세요.",
+            f"Speaker ID '{speaker_key}' is already registered. Use a different ID.",
+        )
+    )
+
+
+def _row_to_speaker(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "speaker_key": row["speaker_key"],
+        "name": row["name"],
+        "created_at": row["created_at"],
+    }
+
+
+def speaker_key_exists(speaker_key: str) -> bool:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM speaker_profiles WHERE speaker_key = ?", (speaker_key,)
+        ).fetchone()
+    return row is not None
+
+
+def add_speaker_profile(
+    speaker_key: str,
+    name: str,
+    prompt: str,
+    audio_path: str,
+    embedding: list[float],
+) -> dict[str, Any]:
+    """임베딩까지 성공한 뒤에만 부릅니다. ID가 겹치면 DuplicateSpeakerError."""
+    try:
+        with connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO speaker_profiles
+                    (speaker_key, name, prompt, audio_path, embedding, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (speaker_key, name, prompt, audio_path, json.dumps(embedding), now_kst()),
+            )
+            profile_id = int(cur.lastrowid)
+            row = conn.execute(
+                "SELECT * FROM speaker_profiles WHERE id = ?", (profile_id,)
+            ).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise _duplicate_speaker(speaker_key) from exc
+    return _row_to_speaker(row)
+
+
+def list_speaker_profiles() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, speaker_key, name, created_at FROM speaker_profiles ORDER BY name, speaker_key"
+        ).fetchall()
+    return [_row_to_speaker(r) for r in rows]
+
+
+def get_speaker_profiles(ids: list[int]) -> list[dict[str, Any]]:
+    """요청한 순서대로 돌려줍니다. 없는 id는 빠집니다."""
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT id, speaker_key, name, created_at FROM speaker_profiles WHERE id IN ({marks})",
+            list(ids),
+        ).fetchall()
+    by_id = {r["id"]: _row_to_speaker(r) for r in rows}
+    return [by_id[i] for i in ids if i in by_id]
+
+
+def delete_speaker_profile(profile_id: int) -> Optional[dict[str, Any]]:
+    """저장 화자와 회의 연결을 지웁니다. 지운 행(audio_path 포함)을 돌려줍니다.
+
+    이미 저장된 회의록은 이름 문자열을 갖고 있어서 그대로 읽힙니다.
+    """
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM speaker_profiles WHERE id = ?", (profile_id,)
+        ).fetchone()
+        if not row:
+            return None
+        conn.execute("DELETE FROM meeting_speakers WHERE profile_id = ?", (profile_id,))
+        conn.execute("DELETE FROM speaker_profiles WHERE id = ?", (profile_id,))
+    return {**_row_to_speaker(row), "audio_path": row["audio_path"]}
+
+
+def list_meeting_speakers(meeting_id: int) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT sp.id, sp.speaker_key, sp.name, ms.label
+            FROM meeting_speakers ms
+            JOIN speaker_profiles sp ON sp.id = ms.profile_id
+            WHERE ms.meeting_id = ?
+            ORDER BY ms.label
+            """,
+            (meeting_id,),
+        ).fetchall()
+    return [
+        {"id": r["id"], "speaker_key": r["speaker_key"], "name": r["name"], "label": r["label"]}
+        for r in rows
+    ]
 
 
 def append_utterance(meeting_id: int, speaker: str, text: str) -> dict[str, Any] | None:
@@ -493,3 +669,192 @@ def delete_slack_channel(channel_id: int) -> bool:
     with connect() as conn:
         cur = conn.execute("DELETE FROM slack_channels WHERE id = ?", (channel_id,))
         return cur.rowcount > 0
+
+
+# ── 정기 회의 (shared/task_store.py 머리 주석 참고) ─────────────
+
+
+def create_series(name: str, description: str = "") -> dict[str, Any]:
+    ts = now_kst()
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO recurring_meetings (name, description, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (name, description, ts, ts),
+        )
+        series_id = int(cur.lastrowid)
+    series = get_series(series_id)
+    assert series is not None
+    return series
+
+
+def get_series(series_id: int) -> Optional[dict[str, Any]]:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM recurring_meetings WHERE id = ?", (series_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_series() -> list[dict[str, Any]]:
+    """정기 회의 목록. 회차 수, 마지막 회차 시각, 남은 할 일 수를 함께 돌려줍니다."""
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT r.*,
+                (SELECT COUNT(*) FROM meetings m WHERE m.series_id = r.id) AS session_count,
+                (SELECT MAX(m.created_at) FROM meetings m WHERE m.series_id = r.id) AS last_session_at,
+                (SELECT COUNT(*) FROM tracked_tasks t WHERE t.series_id = r.id AND t.status != 'done') AS open_tasks
+            FROM recurring_meetings r
+            ORDER BY COALESCE(last_session_at, r.created_at) DESC, r.id DESC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_series_sessions(series_id: int) -> list[dict[str, Any]]:
+    """회차 목록(오래된 순). session_no는 1부터 매기는 회차 번호입니다."""
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM meetings WHERE series_id = ? ORDER BY id", (series_id,)).fetchall()
+    out = []
+    for i, row in enumerate(rows, start=1):
+        m = _row_to_meeting(row)
+        out.append(
+            {
+                "id": m["id"],
+                "session_no": i,
+                "title": m["title"],
+                "status": m["status"],
+                "created_at": m["created_at"],
+                "summary": m["summary"],
+                "utterances": len(m["transcript"]),
+            }
+        )
+    return out
+
+
+def session_info(meeting: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """회차라면 {id, name, session_no}, 일반 회의면 None."""
+    series_id = meeting.get("series_id")
+    if not series_id:
+        return None
+    series = get_series(int(series_id))
+    if not series:
+        return None
+    with connect() as conn:
+        no = conn.execute(
+            "SELECT COUNT(*) FROM meetings WHERE series_id = ? AND id <= ?", (series_id, meeting["id"])
+        ).fetchone()[0]
+    return {"id": series["id"], "name": series["name"], "session_no": int(no)}
+
+
+def list_series_tasks(series_id: int) -> list[dict[str, Any]]:
+    """정기 회의의 할 일과 각 할 일의 이력(근거 발언 포함)."""
+    with connect() as conn:
+        tasks = conn.execute(
+            "SELECT * FROM tracked_tasks WHERE series_id = ? ORDER BY status = 'done', id", (series_id,)
+        ).fetchall()
+        changes = conn.execute(
+            "SELECT * FROM task_changes WHERE series_id = ? ORDER BY meeting_id, id", (series_id,)
+        ).fetchall()
+    sessions = {s["id"]: s["session_no"] for s in list_series_sessions(series_id)}
+    transcripts: dict[int, list[dict[str, Any]]] = {}
+
+    def transcript_of(meeting_id: int) -> list[dict[str, Any]]:
+        if meeting_id not in transcripts:
+            m = get_meeting(meeting_id)
+            transcripts[meeting_id] = (m or {}).get("transcript") or []
+        return transcripts[meeting_id]
+
+    by_task: dict[int, list[dict[str, Any]]] = {}
+    for c in changes:
+        by_task.setdefault(c["task_id"], []).append(
+            {
+                "meeting_id": c["meeting_id"],
+                "session_no": sessions.get(c["meeting_id"]),
+                "field": c["field"],
+                "kind": c["kind"],
+                "old_value": c["old_value"],
+                "new_value": c["new_value"],
+                "raw_text": c["raw_text"],
+                "speaker": c["speaker"],
+                "evidence": task_store.evidence_of(
+                    transcript_of(c["meeting_id"]), task_store.loads(c["evidence_seqs"])
+                ),
+            }
+        )
+    out = []
+    for t in tasks:
+        item = task_store.task_row(t)
+        item["created_session_no"] = sessions.get(t["created_meeting_id"])
+        item["history"] = by_task.get(t["id"], [])
+        out.append(item)
+    return out
+
+
+def session_task_changes(meeting_id: int) -> Optional[dict[str, Any]]:
+    """한 회차의 '이번 회차의 변경 사항'. 근거는 이 회차 회의록에서 찾아 붙입니다."""
+    meeting = get_meeting(meeting_id)
+    if not meeting:
+        return None
+    info = session_info(meeting)
+    if not info:
+        return {"series": None, "tracked": False, "changes": [], "reviews": []}
+    transcript = meeting.get("transcript") or []
+    with connect() as conn:
+        changes = conn.execute(
+            """
+            SELECT c.*, t.title AS task_title FROM task_changes c
+            JOIN tracked_tasks t ON t.id = c.task_id
+            WHERE c.meeting_id = ? ORDER BY c.task_id, c.id
+            """,
+            (meeting_id,),
+        ).fetchall()
+        reviews = conn.execute(
+            """
+            SELECT r.*, t.title AS task_title FROM task_reviews r
+            LEFT JOIN tracked_tasks t ON t.id = r.task_id
+            WHERE r.meeting_id = ? ORDER BY r.id
+            """,
+            (meeting_id,),
+        ).fetchall()
+        task_ids = {c["task_id"] for c in changes}
+        current = {}
+        for task_id in task_ids:
+            row = conn.execute("SELECT * FROM tracked_tasks WHERE id = ?", (task_id,)).fetchone()
+            if row:
+                current[task_id] = task_store.task_row(row)
+        tracked = conn.execute(
+            "SELECT 1 FROM task_runs WHERE meeting_id = ?", (meeting_id,)
+        ).fetchone() is not None
+    return {
+        "series": info,
+        "tracked": tracked,
+        "changes": [
+            {
+                "task_id": c["task_id"],
+                "task_title": c["task_title"],
+                "field": c["field"],
+                "kind": c["kind"],
+                "old_value": c["old_value"],
+                "new_value": c["new_value"],
+                "raw_text": c["raw_text"],
+                "speaker": c["speaker"],
+                "evidence": task_store.evidence_of(transcript, task_store.loads(c["evidence_seqs"])),
+                "current": current.get(c["task_id"]),
+            }
+            for c in changes
+        ],
+        "reviews": [
+            {
+                "task_id": r["task_id"],
+                "task_title": r["task_title"],
+                "candidate_ids": task_store.loads(r["candidate_ids"]),
+                "title": r["title"],
+                "field": r["field"],
+                "proposed_value": r["proposed_value"],
+                "raw_text": r["raw_text"],
+                "reason_code": r["reason_code"],
+                "speaker": r["speaker"],
+                "evidence": task_store.evidence_of(transcript, task_store.loads(r["evidence_seqs"])),
+            }
+            for r in reviews
+        ],
+    }

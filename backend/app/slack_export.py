@@ -75,6 +75,9 @@ def format_meeting_message(meeting: dict[str, Any]) -> str:
             task = str(item.get("task") or "").strip()
             if task:
                 lines.append(f"• {who}: {task}")
+    change_lines = _session_change_lines(meeting)
+    if change_lines:
+        lines.extend(["", *change_lines])
     if not summary and not decisions and not actions:
         if not transcript:
             raise ValueError(
@@ -93,6 +96,54 @@ def format_meeting_message(meeting: dict[str, Any]) -> str:
             lines.append(tr(f"… 외 {len(transcript) - 40}개", f"… and {len(transcript) - 40} more"))
 
     return "\n".join(lines)[:3500]
+
+
+def _fmt_value(field: str, value: Any) -> str:
+    if value in (None, ""):
+        return tr("없음", "none")
+    if field == "status":
+        return tr("완료", "done") if value == "done" else tr("진행 중", "open")
+    return str(value)
+
+
+def _session_change_lines(meeting: dict[str, Any]) -> list[str]:
+    """정기 회의 회차면 '이번 회차의 변경 사항'(확정된 것만) 줄을 만듭니다. 확인 필요 항목은 넣지 않습니다."""
+    if not meeting.get("series_id") or meeting.get("id") is None:
+        return []
+    view = db.session_task_changes(int(meeting["id"]))
+    if not view or not view.get("series") or not view.get("tracked"):
+        return []
+    info = view["series"]
+    header = tr(
+        f"*이번 회차의 변경 사항* ({info['name']} {info['session_no']}회차)",
+        f"*Changes in this session* ({info['name']}, session {info['session_no']})",
+    )
+    names = {"assignee": tr("담당자", "Owner"), "due": tr("기한", "Due"), "status": tr("상태", "Status")}
+    created: dict[int, dict[str, Any]] = {}
+    lines: list[str] = []
+    for c in view["changes"]:
+        if c["kind"] == "created":
+            entry = created.setdefault(c["task_id"], {"title": c["task_title"], "fields": {}})
+            entry["fields"][c["field"]] = c["new_value"]
+            continue
+        if c["field"] == "status" and c["new_value"] == "done":
+            lines.append(f"• #{c['task_id']} {c['task_title']}: {tr('완료', 'done')}")
+        else:
+            lines.append(
+                f"• #{c['task_id']} {c['task_title']}: {names[c['field']]} "
+                f"{_fmt_value(c['field'], c['old_value'])} → {_fmt_value(c['field'], c['new_value'])}"
+            )
+    for task_id, entry in created.items():
+        extra = [
+            f"{names[f]} {_fmt_value(f, entry['fields'][f])}" for f in ("assignee", "due") if entry["fields"].get(f)
+        ]
+        lines.append(f"• #{task_id} {entry['title']}: {tr('새 할 일', 'new task')}" + (f" ({', '.join(extra)})" if extra else ""))
+    if not lines:
+        lines.append(tr("변경 사항 없음", "No changes"))
+    reviews = len(view.get("reviews") or [])
+    if reviews:
+        lines.append(tr(f"(확인 필요 {reviews}건은 앱에서 확인하세요)", f"({reviews} item(s) need review in the app)"))
+    return [header, *lines]
 
 
 _WEBHOOK_RE = re.compile(

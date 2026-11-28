@@ -42,7 +42,7 @@ BACKEND_URL = os.getenv("BACKEND_URL", f"http://{BACKEND_HOST}:{BACKEND_PORT}")
 ASR_URL = os.getenv("ASR_URL", f"http://{ASR_HOST}:{ASR_PORT}")
 
 # ── Storage ────────────────────────────────────────────────────
-DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(ROOT_DIR / "data" / "ryuzy.db")))
+DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(ROOT_DIR / "data" / "meeting.db")))
 if not DATABASE_PATH.is_absolute():
     DATABASE_PATH = ROOT_DIR / DATABASE_PATH
 

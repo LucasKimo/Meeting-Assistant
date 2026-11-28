@@ -15,10 +15,13 @@ CORS는 웹 화면(다른 포트)의 브라우저 요청을 받기 위한 허용
   POST /api/v1/meetings/{id}/slack   슬랙 Incoming Webhook (body.channel_id로 채널 선택)
   GET/POST/DELETE /api/v1/slack/channels  웹에서 등록한 슬랙 채널 (주소는 가려서 응답)
   POST /api/v1/slack/message         직접 쓴 메시지를 채널로 보내기
-  POST /api/v1/meetings/{id}/voices  목소리 임베딩 등록
+  POST /api/v1/meetings/{id}/voices  목소리 임베딩 등록 (그 회의에서만)
+  GET/POST/DELETE /api/v1/speakers   회의와 무관한 저장 화자 (POST /meetings의 speaker_ids로 연결)
   POST /api/v1/meetings/{id}/live    실시간 발화 (Whisper + 화자 매칭, 회의록에 저장)
   POST /api/v1/meetings/{id}/live/partial  말하는 도중 중간 인식 (저장 안 함)
   POST /api/v1/meetings/{id}/finish  회의 종료 후 분석 그래프 실행
+  GET/POST /api/v1/series            정기 회의 목록·생성, GET /series/{id} 상세(회차·할 일)
+  GET /api/v1/meetings/{id}/task-changes  이번 회차의 변경 사항(근거 발언 포함)
 
 파일 전사(pyannote + Qwen3)는 ASR 프로세스(:8001)가 맡습니다.
 웹 화면이 그 결과를 받아 이 서버의 회의록 저장 API로 SQLite에 넣습니다.
@@ -43,7 +46,7 @@ from asr.app.services.audio_utils import load_audio_bytes_16k  # noqa: E402
 from backend.app import voice_engine  # noqa: E402
 from backend.app.graph.chat import run_chat  # noqa: E402
 from backend.app.graph.workflow import run_meeting_analysis  # noqa: E402
-from backend.app import final_asr, slack_export  # noqa: E402
+from backend.app import final_asr, slack_export, task_tracking  # noqa: E402
 from shared import config, db, llm  # noqa: E402
 from shared.i18n import reset_lang, set_lang, tr  # noqa: E402
 from shared.jobs import JobStore  # noqa: E402
@@ -54,6 +57,7 @@ from shared.schemas import (  # noqa: E402
     HealthResponse,
     MeetingCreate,
     MeetingUpdate,
+    SeriesCreate,
     SlackChannelCreate,
     SlackMessageRequest,
     SlackSendRequest,
@@ -77,11 +81,26 @@ app.add_middleware(
 
 
 JOBS = JobStore()
+# 같은 회의의 종료/분석 작업이 이미 돌고 있으면 새로 띄우지 않고 그 작업 id를 돌려줍니다.
+# (회의 종료를 두 번 눌러도 최종 전사·분석이 한 번만 돕니다.)
+_RUNNING: dict[int, str] = {}
+
+
+def _start_once(meeting_id: int, kind: str, work) -> str:
+    current = _RUNNING.get(meeting_id)
+    if current:
+        job = JOBS.get(current)
+        if job is not None and job.status == "running":
+            return current
+    job_id = JOBS.start(kind, work).id
+    _RUNNING[meeting_id] = job_id
+    return job_id
 
 _NODE_LABELS = {
     "summarize": ("요약 작성 중", "Writing the summary"),
     "decisions": ("결정사항 정리 중", "Listing decisions"),
     "actions": ("할 일 정리 중", "Listing action items"),
+    "track": ("지난 할 일과 비교 중", "Comparing with tracked tasks"),
     "quality": ("결과 점검 중", "Checking the result"),
 }
 
@@ -122,16 +141,53 @@ def health() -> HealthResponse:
 
 @app.post("/api/v1/meetings")
 def create_meeting(payload: MeetingCreate):
+    names: list[str] = []
+    for raw in payload.participants:
+        name = raw.strip()
+        if name and name not in names:
+            names.append(name)
+    ids = list(dict.fromkeys(payload.speaker_ids))
+    profiles = db.get_speaker_profiles(ids)
+    missing = sorted(set(ids) - {p["id"] for p in profiles})
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=tr(
+                f"저장된 화자를 찾을 수 없습니다: {missing}. 화자 목록을 새로고침하세요.",
+                f"Saved speaker not found: {missing}. Refresh the speaker list.",
+            ),
+        )
+    # 회의록에 찍힐 이름. 이 회의 안에서 이름이 겹칠 때만 ID를 붙여 구분합니다.
+    profile_names = [p["name"] for p in profiles]
+    links: list[tuple[int, str]] = []
+    for p in profiles:
+        clash = p["name"] in names or profile_names.count(p["name"]) > 1
+        label = f"{p['name']} ({p['speaker_key']})" if clash else p["name"]
+        links.append((p["id"], label))
+    participants = names + [label for _, label in links]
+    if payload.series_id is not None and not db.get_series(payload.series_id):
+        raise HTTPException(
+            status_code=400,
+            detail=tr("정기 회의를 찾을 수 없습니다. 목록을 새로고침하세요.", "Recurring meeting not found. Refresh the list."),
+        )
+    # 전원이 저장 화자면 등록할 목소리가 없으니 바로 시작할 수 있습니다.
+    status = "voices_ready" if links and not names else "draft"
     return db.create_meeting(
         title=payload.title,
-        participants=payload.participants,
+        participants=participants,
         agenda=payload.agenda,
+        speaker_links=links,
+        status=status,
+        series_id=payload.series_id,
     )
 
 
 @app.get("/api/v1/meetings")
 def list_meetings():
-    return db.list_meetings()
+    meetings = db.list_meetings()
+    for m in meetings:
+        m["series"] = db.session_info(m)
+    return meetings
 
 
 @app.get("/api/v1/meetings/search/{query}")
@@ -170,12 +226,15 @@ def analyze(payload: AnalyzeRequest, report=None):
             label = _NODE_LABELS.get(next_node or "", ("마무리 중", "Finishing"))
             report(done / total, f"{tr(*label)}… ({done}/{total})")
 
+    # 정기 회의 회차면 같은 정기 회의의 할 일만 후보로 모읍니다(일반 회의는 None).
+    tracking_ctx = task_tracking.build_context(meeting)
     try:
         result = run_meeting_analysis(
             meeting_id=payload.meeting_id,
             title=meeting.get("title", ""),
             transcript=meeting.get("transcript") or [],
             on_step=on_step,
+            tracking_context=tracking_ctx,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=_llm_detail(tr("회의 요약 실패", "Meeting summary failed"), exc)) from exc
@@ -186,11 +245,23 @@ def analyze(payload: AnalyzeRequest, report=None):
         action_items=result["action_items"],
         status="analyzed",
     )
+    errors = list(result["errors"])
+    tracking = None
+    if tracking_ctx is not None and result.get("task_tracking") is not None:
+        try:
+            tracking = task_tracking.apply(tracking_ctx, result["task_tracking"])
+        except task_tracking.StaleContext as exc:
+            errors.append(f"task_tracking_skipped: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            # 반영은 한 트랜잭션이라 실패하면 할 일 현재값·이력 모두 이전 상태 그대로입니다.
+            errors.append(f"task_tracking_failed: {str(exc)[:200]}")
     updated["analysis_meta"] = {
         "engine": result["engine"],
         "accuracy_score": result["accuracy_score"],
-        "errors": result["errors"],
+        "errors": errors,
     }
+    updated["task_tracking"] = tracking
+    updated["series"] = db.session_info(updated)
     return updated
 
 
@@ -204,7 +275,7 @@ def start_analyze_job(payload: AnalyzeRequest):
         job.report(0, tr("회의 요약 준비 중…", "Preparing the meeting summary…"))
         return analyze(payload, report=job.span(0, 100))
 
-    return {"job_id": JOBS.start("analyze", work).id}
+    return {"job_id": _start_once(payload.meeting_id, "analyze", work)}
 
 
 @app.post("/api/v1/jobs/finish/{meeting_id}")
@@ -226,7 +297,7 @@ def start_finish_job(meeting_id: int):
         result["final_asr"] = final
         return result
 
-    return {"job_id": JOBS.start("finish", work).id}
+    return {"job_id": _start_once(meeting_id, "finish", work)}
 
 
 @app.get("/api/v1/jobs/{job_id}")
@@ -242,7 +313,43 @@ def get_meeting(meeting_id: int):
     meeting = db.get_meeting(meeting_id)
     if not meeting:
         raise HTTPException(status_code=404, detail="Meeting not found")
+    meeting["series"] = db.session_info(meeting)
     return meeting
+
+
+@app.get("/api/v1/meetings/{meeting_id}/task-changes")
+def meeting_task_changes(meeting_id: int):
+    view = db.session_task_changes(meeting_id)
+    if view is None:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    return view
+
+
+@app.get("/api/v1/series")
+def list_series():
+    return db.list_series()
+
+
+@app.post("/api/v1/series")
+def create_series(payload: SeriesCreate):
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail=tr("이름을 입력하세요.", "Enter a name."))
+    return db.create_series(name, payload.description.strip())
+
+
+@app.get("/api/v1/series/{series_id}")
+def series_detail(series_id: int):
+    series = db.get_series(series_id)
+    if not series:
+        raise HTTPException(status_code=404, detail=tr("정기 회의를 찾을 수 없습니다.", "Recurring meeting not found."))
+    tasks = db.list_series_tasks(series_id)
+    return {
+        **series,
+        "sessions": db.list_series_sessions(series_id),
+        "open_tasks": [t for t in tasks if t["status"] != "done"],
+        "done_tasks": [t for t in tasks if t["status"] == "done"],
+    }
 
 
 @app.patch("/api/v1/meetings/{meeting_id}")
@@ -375,6 +482,54 @@ def delete_chat(session_id: str = PathParam(..., pattern=_SESSION_ID)):
     return {"deleted": deleted, "session_id": session_id}
 
 
+@app.get("/api/v1/speakers")
+def list_speakers():
+    return db.list_speaker_profiles()
+
+
+@app.get("/api/v1/speakers/prompt")
+def speaker_prompt():
+    """등록 때 읽을 안내 문장 (회의 없이 화자를 등록할 때 씁니다)."""
+    return {"prompt": voice_engine.ENROLL_PROMPT}
+
+
+@app.post("/api/v1/speakers", status_code=201)
+async def create_speaker(
+    name: str = Form(...),
+    speaker_key: str = Form(...),
+    file: UploadFile = File(...),
+):
+    data = await file.read()
+    suffix = Path(file.filename or "voice.wav").suffix or ".wav"
+    try:
+        wav = load_audio_bytes_16k(data, suffix=suffix)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=400,
+            detail=tr(
+                f"음성 파일을 읽지 못했습니다 ({exc}). WAV로 다시 녹음하거나 다른 파일을 고르세요.",
+                f"Could not read the audio file ({exc}). Record again or choose a WAV file.",
+            ),
+        ) from exc
+    try:
+        return await run_in_threadpool(voice_engine.enroll_profile, name, speaker_key, wav)
+    except db.DuplicateSpeakerError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=502, detail=f"{tr('화자 등록 실패', 'Speaker registration failed')}: {exc}"
+        ) from exc
+
+
+@app.delete("/api/v1/speakers/{profile_id}")
+def delete_speaker(profile_id: int):
+    if not voice_engine.delete_profile(profile_id):
+        raise HTTPException(status_code=404, detail=tr("화자를 찾을 수 없습니다.", "Speaker not found."))
+    return {"deleted": True, "id": profile_id}
+
+
 @app.get("/api/v1/meetings/{meeting_id}/voices")
 def meeting_voices(meeting_id: int):
     view = voice_engine.registration_view(meeting_id)
@@ -473,6 +628,8 @@ def save_transcript(meeting_id: int, payload: TranscriptPayload):
     utterances = [u.model_dump() for u in payload.utterances]
     # The old live audio clips belong to the old utterance numbers; drop them.
     final_asr.clear_live_clips(meeting_id)
+    # 회차의 변경 기록은 옛 발언 번호를 근거로 가리키므로 지우고, 재분석 때 다시 만듭니다.
+    task_tracking.drop_session(meeting_id)
     return db.update_meeting(
         meeting_id,
         transcript=utterances,

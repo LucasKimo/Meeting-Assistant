@@ -12,6 +12,15 @@ class MeetingCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     participants: list[str] = Field(default_factory=list)
     agenda: str = ""
+    # 저장 화자(speaker_profiles.id). 이 회의의 매칭 후보로 연결됩니다.
+    speaker_ids: list[int] = Field(default_factory=list)
+    # 정기 회의(recurring_meetings.id). 주면 이 회의는 그 정기 회의의 새 회차가 됩니다.
+    series_id: Optional[int] = None
+
+
+class SeriesCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    description: str = Field("", max_length=500)
 
 
 class MeetingUpdate(BaseModel):

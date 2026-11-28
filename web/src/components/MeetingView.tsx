@@ -1,4 +1,5 @@
 import type { Meeting, Utterance } from "../types";
+import { SessionChangesView } from "./TaskChanges";
 
 export function TranscriptList({ utterances, empty }: { utterances?: Utterance[]; empty?: string }) {
   if (!utterances || utterances.length === 0) {
@@ -28,6 +29,15 @@ export function MeetingView({ meeting }: { meeting: Meeting }) {
         </h3>
         <span className={`badge status-${meeting.status}`}>{meeting.status}</span>
       </header>
+      {meeting.series ? (
+        <p className="session-tag">
+          {`Session ${meeting.series.session_no} of `}
+          <strong>{meeting.series.name}</strong>
+          {" (recurring meeting)"}
+        </p>
+      ) : (
+        meeting.series_id == null && <p className="session-tag muted">{"One-off meeting"}</p>
+      )}
       <dl className="facts">
         <dt>{"Participants"}</dt>
         <dd>{meeting.participants.join(", ") || none}</dd>
@@ -75,6 +85,9 @@ export function MeetingView({ meeting }: { meeting: Meeting }) {
             ))}
           </ul>
         </section>
+      )}
+      {meeting.series_id != null && (
+        <SessionChangesView meetingId={meeting.id} version={`${meeting.updated_at}-${meeting.status}`} />
       )}
       {meeting.transcript && meeting.transcript.length > 0 && (
         <details>

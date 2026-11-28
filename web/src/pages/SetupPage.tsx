@@ -1,38 +1,59 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
-import { openMicrophone, type MicStream } from "../audio/microphone";
-import { chunksToWav } from "../audio/wav";
 import { MeetingView } from "../components/MeetingView";
 import { Icon } from "../components/Icon";
-import { Status, busy, fail, info, ok, type StatusMsg } from "../components/Status";
+import { Status, busy, fail, ok, type StatusMsg } from "../components/Status";
 import { Section } from "../components/Section";
+import { VoiceInput, useVoiceClip } from "../components/VoiceInput";
 import { LiveMeeting } from "./LiveMeeting";
-import type { Meeting, Utterance, VoiceRegistration } from "../types";
+import type { Meeting, Series, SpeakerProfile, Utterance, VoiceRegistration } from "../types";
 
 interface Props {
   meetingId: number | null;
   rev: number;
   onUpdated: () => void;
   onCreated: (meeting: Meeting) => Promise<void>;
+  /** Recurring meeting the next meeting belongs to (from "Start new session"); null = one-off. */
+  sessionFor: Series | null;
+  onSessionForChange: (series: Series | null) => void;
+  /** Changes when a new meeting is started; resets the step 1 form. */
+  draftKey: number;
 }
 
-export function SetupPage({ meetingId, rev, onUpdated, onCreated }: Props) {
+export function SetupPage({
+  meetingId,
+  rev,
+  onUpdated,
+  onCreated,
+  sessionFor,
+  onSessionForChange,
+  draftKey,
+}: Props) {
   const [voices, setVoices] = useState<VoiceRegistration | null>(null);
   const [transcript, setTranscript] = useState<Utterance[]>([]);
+  const [meeting, setMeeting] = useState<Meeting | null>(null);
+  // Bumps on every load; a slower answer for a meeting we already left is dropped.
+  const loadRef = useRef(0);
+  const shownRef = useRef<number | null>(null);
 
   const reload = useCallback(async () => {
-    if (meetingId == null) {
+    const token = ++loadRef.current;
+    if (shownRef.current !== meetingId) {
+      // Another meeting: clear right away so the previous transcript never shows under it.
+      shownRef.current = meetingId;
       setVoices(null);
       setTranscript([]);
-      return;
+      setMeeting(null);
     }
+    if (meetingId == null) return;
     try {
       const [m, v] = await Promise.all([api.getMeeting(meetingId), api.voices(meetingId)]);
+      if (token !== loadRef.current) return;
       setVoices(v);
       setTranscript(m.transcript ?? []);
+      setMeeting(m);
     } catch {
-      setVoices(null);
-      setTranscript([]);
+      // keep the cleared state
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meetingId, rev]);
@@ -41,15 +62,19 @@ export function SetupPage({ meetingId, rev, onUpdated, onCreated }: Props) {
     reload();
   }, [reload]);
 
+  // Live updates from step 3 belong to the meeting on screen only.
+  const onTranscript = useCallback((t: Utterance[]) => setTranscript(t), []);
+
   return (
     <>
-      <CreateMeeting onCreated={onCreated} />
+      <CreateMeeting key={draftKey} rev={rev} onCreated={onCreated} sessionFor={sessionFor} onSessionForChange={onSessionForChange} />
       <EnrollVoices meetingId={meetingId} voices={voices} onSaved={setVoices} />
       <LiveMeeting
         meetingId={meetingId}
+        meeting={meeting}
         ready={voices?.ready ?? false}
         transcript={transcript}
-        onTranscript={setTranscript}
+        onTranscript={onTranscript}
         onUpdated={onUpdated}
       />
     </>
@@ -58,12 +83,58 @@ export function SetupPage({ meetingId, rev, onUpdated, onCreated }: Props) {
 
 /* ---------- Step 1 ---------- */
 
-function CreateMeeting({ onCreated }: { onCreated: (m: Meeting) => Promise<void> }) {
+interface CreateProps {
+  rev: number;
+  onCreated: (m: Meeting) => Promise<void>;
+  sessionFor: Series | null;
+  onSessionForChange: (series: Series | null) => void;
+}
+
+function CreateMeeting({ rev, onCreated, sessionFor, onSessionForChange }: CreateProps) {
   const [title, setTitle] = useState("");
   const [participants, setParticipants] = useState("");
   const [agenda, setAgenda] = useState("");
   const [status, setStatus] = useState<StatusMsg | null>(null);
   const [created, setCreated] = useState<Meeting | null>(null);
+  const [saved, setSaved] = useState<SpeakerProfile[]>([]);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [seriesList, setSeriesList] = useState<Series[]>([]);
+
+  useEffect(() => {
+    api
+      .listSeries()
+      .then(setSeriesList)
+      .catch(() => setSeriesList([]));
+  }, [rev, sessionFor?.id]);
+
+  const series = sessionFor ? (seriesList.find((s) => s.id === sessionFor.id) ?? sessionFor) : null;
+  const nextNo = (series?.session_count ?? 0) + 1;
+
+  // Started from "Start new session": suggest a title for the new session.
+  useEffect(() => {
+    if (sessionFor) setTitle(`${sessionFor.name} — Session ${nextNo}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionFor?.id, nextNo]);
+
+  // Saved speakers (Speakers page). Re-read when anything changes elsewhere in the app.
+  useEffect(() => {
+    api
+      .listSpeakers()
+      .then((list) => {
+        setSaved(list);
+        setPicked((cur) => new Set([...cur].filter((id) => list.some((s) => s.id === id))));
+      })
+      .catch(() => setSaved([]));
+  }, [rev]);
+
+  function toggle(id: number) {
+    setPicked((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -72,18 +143,24 @@ function CreateMeeting({ onCreated }: { onCreated: (m: Meeting) => Promise<void>
       .map((p) => p.trim())
       .filter(Boolean);
     if (!title.trim()) return setStatus(fail("Enter a title."));
-    if (people.length === 0) {
-      return setStatus(fail("Enter participants separated by commas."));
+    const speakerIds = saved.filter((s) => picked.has(s.id)).map((s) => s.id);
+    if (people.length === 0 && speakerIds.length === 0) {
+      return setStatus(fail("Choose saved speakers or enter participants separated by commas."));
     }
     setStatus(busy("Creating the meeting…"));
     try {
-      const meeting = await api.createMeeting(title.trim(), people, agenda);
-      setCreated(meeting);
+      const meeting = await api.createMeeting(title.trim(), people, agenda, speakerIds, series?.id ?? null);
+      setCreated(await api.getMeeting(meeting.id));
+      setPicked(new Set());
+      const what = series ? `Session ${nextNo} of ${series.name}` : `One-off meeting #${meeting.id}`;
       setStatus(
         ok(
-          `Created meeting #${meeting.id}. Enroll voices below.`,
+          people.length === 0
+            ? `Created ${what}. Every speaker has a saved voice — start the live meeting below.`
+            : `Created ${what}. Enroll the new participants' voices below.`,
         ),
       );
+      if (series) onSessionForChange(null);
       await onCreated(meeting);
     } catch (err) {
       setStatus(fail(`Could not create the meeting: ${errorMessage(err)}`));
@@ -91,9 +168,33 @@ function CreateMeeting({ onCreated }: { onCreated: (m: Meeting) => Promise<void>
   }
 
   return (
-    <Section label={"Step 01"} title={"Create a meeting"}
+    <Section label={"Step 01"} title={series ? `New session · ${series.name}` : "Create a meeting"}
     >
       <form onSubmit={submit} className="stack">
+        <label>
+          {"Recurring meeting"}
+          <select
+            value={series?.id ?? ""}
+            onChange={(e) => {
+              const id = e.target.value ? Number(e.target.value) : null;
+              const next = seriesList.find((s) => s.id === id) ?? null;
+              onSessionForChange(next);
+              if (!next) setTitle("");
+            }}
+          >
+            <option value="">{"None — one-off meeting"}</option>
+            {seriesList.map((s) => (
+              <option key={s.id} value={s.id}>
+                {`${s.name} (#${s.id}) · next session ${(s.session_count ?? 0) + 1}`}
+              </option>
+            ))}
+          </select>
+        </label>
+        {series && (
+          <p className="muted small">
+            {`This creates session ${nextNo} of “${series.name}”. When it ends, its tasks are compared with the ones this recurring meeting tracks.`}
+          </p>
+        )}
         <label>
           {"Title"}
           <input
@@ -102,8 +203,27 @@ function CreateMeeting({ onCreated }: { onCreated: (m: Meeting) => Promise<void>
             placeholder={"e.g. Sprint planning"}
           />
         </label>
+        <fieldset className="speaker-picker">
+          <legend>{"Saved speakers"}</legend>
+          {saved.length === 0 ? (
+            <p className="muted small">
+              {"No saved speakers yet. Register people once on the Speakers page to reuse their voices."}
+            </p>
+          ) : (
+            <div className="speaker-options">
+              {saved.map((s) => (
+                <label key={s.id} className="check">
+                  <input type="checkbox" checked={picked.has(s.id)} onChange={() => toggle(s.id)} />
+                  <span>
+                    {s.name} <code>{s.speaker_key}</code>
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+        </fieldset>
         <label>
-          {"Participants (comma-separated)"}
+          {"Other participants, this meeting only (comma-separated)"}
           <input
             value={participants}
             onChange={(e) => setParticipants(e.target.value)}
@@ -120,7 +240,7 @@ function CreateMeeting({ onCreated }: { onCreated: (m: Meeting) => Promise<void>
         </label>
         <div>
           <button type="submit" disabled={status?.tone === "busy"}>
-            {"Create meeting"}
+            {series ? "Create session" : "Create meeting"}
           </button>
         </div>
       </form>
@@ -140,57 +260,24 @@ interface EnrollProps {
 
 function EnrollVoices({ meetingId, voices, onSaved }: EnrollProps) {
   const [speaker, setSpeaker] = useState("");
-  const [recording, setRecording] = useState(false);
-  const [clip, setClip] = useState<{ blob: Blob; url: string } | null>(null);
   const [status, setStatus] = useState<StatusMsg | null>(null);
-  const micRef = useRef<MicStream | null>(null);
-  const chunksRef = useRef<Float32Array[]>([]);
+  const voice = useVoiceClip(setStatus);
+  const { recording, clip, clearClip } = voice;
 
   const participants = voices?.participants ?? [];
   const registered = new Set(voices?.registered ?? []);
+  // Saved speakers already carry a voice; only this meeting's own participants are enrolled here.
+  const fromProfiles = new Map((voices?.profiles ?? []).map((p) => [p.label, p]));
+  const enrollable = participants.filter((p) => !fromProfiles.has(p));
   const missing = participants.filter((p) => !registered.has(p));
 
   // Default to the first person still missing a voice.
   useEffect(() => {
-    if (!participants.includes(speaker)) setSpeaker(missing[0] ?? participants[0] ?? "");
+    if (!enrollable.includes(speaker)) {
+      setSpeaker(enrollable.find((p) => !registered.has(p)) ?? enrollable[0] ?? "");
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voices]);
-
-  const clearClip = useCallback(() => {
-    setClip((c) => {
-      if (c) URL.revokeObjectURL(c.url);
-      return null;
-    });
-  }, []);
-
-  useEffect(() => () => void micRef.current?.stop(), []);
-
-  async function start() {
-    clearClip();
-    chunksRef.current = [];
-    try {
-      micRef.current = await openMicrophone((b) => chunksRef.current.push(b));
-      setRecording(true);
-      setStatus(info("Recording. Read the whole sentence, then press Stop."));
-    } catch (err) {
-      setStatus(fail(`Could not open the microphone: ${errorMessage(err)}`));
-    }
-  }
-
-  async function stop() {
-    const mic = micRef.current;
-    micRef.current = null;
-    setRecording(false);
-    if (!mic) return;
-    await mic.stop();
-    if (chunksRef.current.length === 0) {
-      setStatus(fail("The recording is empty. Please record again."));
-      return;
-    }
-    const blob = chunksToWav(chunksRef.current, mic.sampleRate);
-    setClip({ blob, url: URL.createObjectURL(blob) });
-    setStatus(info("Recorded. Listen to it, then press Save this voice."));
-  }
 
   async function save() {
     if (meetingId == null) return setStatus(fail("Create a meeting first."));
@@ -202,7 +289,7 @@ function EnrollVoices({ meetingId, voices, onSaved }: EnrollProps) {
     }
     setStatus(busy("Saving the voice…"));
     try {
-      const view = await api.enrollVoice(meetingId, speaker, clip.blob);
+      const view = await api.enrollVoice(meetingId, speaker, clip.blob, clip.filename);
       onSaved(view);
       clearClip();
       setStatus(ok(`Saved ${speaker}'s voice.`));
@@ -228,10 +315,19 @@ function EnrollVoices({ meetingId, voices, onSaved }: EnrollProps) {
             {participants.map((p) => (
               <li key={p} className={registered.has(p) ? "done" : ""}>
                 <Icon name={registered.has(p) ? "check" : "circle"} size={16} /> {p}
-                <span className="muted"> {registered.has(p) ? "enrolled" : "not yet"}</span>
+                <span className="muted">
+                  {" "}
+                  {fromProfiles.has(p)
+                    ? `saved voice · ${fromProfiles.get(p)!.speaker_key}`
+                    : registered.has(p)
+                      ? "enrolled"
+                      : "not yet"}
+                </span>
               </li>
             ))}
           </ul>
+          {enrollable.length > 0 && (
+            <>
           <label>
             {"Participant to enroll"}
             <select
@@ -242,7 +338,7 @@ function EnrollVoices({ meetingId, voices, onSaved }: EnrollProps) {
               }}
               disabled={recording}
             >
-              {participants.map((p) => (
+              {enrollable.map((p) => (
                 <option key={p} value={p}>
                   {p}
                 </option>
@@ -251,18 +347,7 @@ function EnrollVoices({ meetingId, voices, onSaved }: EnrollProps) {
           </label>
           <p className="muted small">{"Read this sentence aloud."}</p>
           <blockquote className="prompt">{voices.prompt}</blockquote>
-          <div className="row">
-            {recording ? (
-              <button className="danger" onClick={stop}>
-                <Icon name="stop" /> Stop
-              </button>
-            ) : (
-              <button className="secondary" onClick={start}>
-                <Icon name="mic" /> Record
-              </button>
-            )}
-            {clip && <audio controls src={clip.url} />}
-          </div>
+          <VoiceInput voice={voice} allowFile />
           <div className="row">
             <button onClick={save} disabled={!clip || recording || status?.tone === "busy"}>
               <Icon name="check" />
@@ -274,6 +359,8 @@ function EnrollVoices({ meetingId, voices, onSaved }: EnrollProps) {
               </button>
             )}
           </div>
+            </>
+          )}
           {missing.length === 0 && (
             <p className="status status-ok">{"Everyone is enrolled. Go to step 3."}</p>
           )}

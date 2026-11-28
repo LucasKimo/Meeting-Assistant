@@ -229,8 +229,6 @@ def backend_health() -> str:
 
 
 def main() -> None:
-    # stdio: Cursor가 이 프로세스를 띄우고 stdin/stdout으로 JSON-RPC를 주고받습니다.
-    # 슬랙 웹훅 주소는 여기서 읽지 않습니다. Backend의 SLACK_WEBHOOK_URL이 담당합니다.
     mcp.run(transport="stdio")
 
 

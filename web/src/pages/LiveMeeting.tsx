@@ -28,6 +28,8 @@ interface Interim {
 
 interface Props {
   meetingId: number | null;
+  /** The meeting Step 3 records into (null until it has loaded or while making a new one). */
+  meeting: Meeting | null;
   ready: boolean;
   transcript: Utterance[];
   onTranscript: (t: Utterance[]) => void;
@@ -35,7 +37,7 @@ interface Props {
   onUpdated: () => void;
 }
 
-export function LiveMeeting({ meetingId, ready, transcript, onTranscript, onUpdated }: Props) {
+export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscript, onUpdated }: Props) {
   const [recording, setRecording] = useState(false);
   const [listening, setListening] = useState(false);
   const [status, setStatus] = useState<StatusMsg | null>(null);
@@ -62,6 +64,8 @@ export function LiveMeeting({ meetingId, ready, transcript, onTranscript, onUpda
     setResult(null);
     setInterim(null);
     setPending([]);
+    setStatus(null);
+    setProgress(null);
   }, [meetingId]);
 
   const showInterim = (value: Interim | null) => {
@@ -184,6 +188,17 @@ export function LiveMeeting({ meetingId, ready, transcript, onTranscript, onUpda
     await queueRef.current;
   }
 
+  // If the meeting on screen changes while recording, stop and flush into the meeting that was
+  // being recorded (this render's stop() still points at it), so nothing lands in the new one.
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
+  useEffect(() => {
+    const stopThisMeeting = stopRef.current;
+    return () => {
+      if (micRef.current) void stopThisMeeting();
+    };
+  }, [meetingId]);
+
   async function finish() {
     if (meetingId == null) return setStatus(fail("Choose a meeting first."));
     if (recording) await stop();
@@ -229,6 +244,13 @@ export function LiveMeeting({ meetingId, ready, transcript, onTranscript, onUpda
         </>
       }
     >
+      <p className="muted small">
+        {meetingId == null
+          ? "No meeting yet. Create it in step 1; recording goes into that new meeting."
+          : meeting
+            ? `Records into #${meeting.id} · ${meeting.title}`
+            : "Loading the meeting…"}
+      </p>
       <div className="row">
         {recording ? (
           <button className="danger" onClick={stop}>

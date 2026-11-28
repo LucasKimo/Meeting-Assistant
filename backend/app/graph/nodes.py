@@ -140,6 +140,64 @@ def actions_node(state: MeetingState) -> dict[str, Any]:
     }
 
 
+def track_tasks_node(state: MeetingState) -> dict[str, Any]:
+    """정기 회의 회차일 때만: 이번 회의록과 같은 정기 회의의 기존 할 일을 비교합니다.
+
+    모델 입력은 이 회차 회의록(발언마다 seq)과 후보 할 일 목록뿐입니다. 다른 정기 회의나
+    과거 회의록 전체는 넣지 않습니다. 결과는 검증 전 원본이고, 저장은 task_tracking.apply()가 합니다.
+    실패해도 요약·결정은 살리고, 이번 회차의 기존 변경 기록도 그대로 둡니다(task_tracking=None).
+    """
+    from backend.app import task_tracking
+
+    ctx = state.get("tracking_context")
+    utterances = state.get("transcript") or []
+    if not ctx or not utterances:
+        return {"task_tracking": None, "errors": []}
+    prompt = (
+        f"Recurring meeting: {ctx['series_name']} — session {ctx['session_no']}\n"
+        f"Session start: {ctx['session_start']} ({ctx['session_weekday']}), time zone {ctx['timezone']}.\n\n"
+        "Existing tracked tasks of THIS recurring meeting (the only valid task ids):\n"
+        f"{task_tracking.format_candidates(ctx)}\n\n"
+        "Transcript of THIS session. Each line starts with its seq number:\n"
+        f"{task_tracking.format_transcript(utterances)}\n\n"
+        "Find the tasks (action items) this session discusses and how they changed.\n"
+        "Reply with JSON only:\n"
+        '{"tasks": [{"match": "existing" | "new" | "ambiguous", "task_id": <id or null>, '
+        '"candidate_ids": [<ids, only for ambiguous>], "title": "<short task name>", '
+        '"decision": "agreed" | "proposed", "evidence_seqs": [<seq>], '
+        '"changes": {"assignee": {"value": "<person>", "decision": "agreed" | "proposed", "evidence_seqs": [<seq>]}, '
+        '"due": {"text": "<the exact date words as spoken>", "date": "YYYY-MM-DD" | null, '
+        '"decision": "agreed" | "proposed", "evidence_seqs": [<seq>]}, '
+        '"status": {"value": "done", "decision": "agreed" | "proposed", "evidence_seqs": [<seq>]}}}]}\n'
+        "Rules:\n"
+        "- List only tasks this transcript actually talks about. Never list an existing task that is not mentioned.\n"
+        "- match=existing with that task_id when it is the same work, even if worded differently. "
+        "match=new only when no existing task is that work. If two or more existing tasks could fit and you "
+        "cannot tell which, use match=ambiguous with their ids in candidate_ids.\n"
+        "- In changes include only fields this session sets or changes. For a new task give its initial "
+        "assignee and due date if they were stated. Omit fields that were not discussed.\n"
+        "- assignee.value is the person who will do the task, not necessarily the speaker.\n"
+        "- decision=agreed only when it was confirmed or agreed (e.g. \"let's move it to Friday\", "
+        "\"OK, I'll take it\"). A suggestion or question nobody confirmed (e.g. \"shall we move it to Friday?\") "
+        "is decision=proposed.\n"
+        "- due.text must be copied exactly from the transcript (e.g. \"this Friday\", \"12월 4일 금요일\"). "
+        "Resolve due.date from the session date; use null if it cannot be pinned to one day.\n"
+        "- status=done only when the task was said to be finished.\n"
+        "- evidence_seqs: seq numbers of the utterances that state it, including the confirming reply. "
+        "Use seq numbers only; do not quote.\n"
+        + _language_rule()
+        + " Exception: keep due.text exactly as spoken, in the original language."
+    )
+    try:
+        data = _llm_json(prompt)
+    except Exception as exc:  # noqa: BLE001
+        return {"task_tracking": None, "errors": [f"task_tracking_failed: {str(exc)[:200]}"]}
+    tasks = data.get("tasks")
+    if not isinstance(tasks, list):
+        return {"task_tracking": None, "errors": ["task_tracking_bad_json"]}
+    return {"task_tracking": tasks, "errors": []}
+
+
 def quality_node(state: MeetingState) -> dict[str, Any]:
     """앞 노드가 채운 칸을 보고 0~1 점수를 만듭니다. 모델 호출은 없습니다."""
     score = 0.0

@@ -7,6 +7,10 @@ import type {
   PartialResult,
   SlackChannel,
   SlackChannelList,
+  Series,
+  SeriesDetail,
+  SessionChanges,
+  SpeakerProfile,
   TranscribeResponse,
   Utterance,
   VoiceRegistration,
@@ -59,8 +63,23 @@ export const api = {
 
   listMeetings: () => request<Meeting[]>("/api/v1/meetings"),
   getMeeting: (id: number) => request<Meeting>(`/api/v1/meetings/${id}`),
-  createMeeting: (title: string, participants: string[], agenda: string) =>
-    request<Meeting>("/api/v1/meetings", json("POST", { title, participants, agenda })),
+  createMeeting: (
+    title: string,
+    participants: string[],
+    agenda: string,
+    speakerIds: number[] = [],
+    seriesId: number | null = null,
+  ) =>
+    request<Meeting>(
+      "/api/v1/meetings",
+      json("POST", { title, participants, agenda, speaker_ids: speakerIds, series_id: seriesId }),
+    ),
+  taskChanges: (id: number) => request<SessionChanges>(`/api/v1/meetings/${id}/task-changes`),
+
+  listSeries: () => request<Series[]>("/api/v1/series"),
+  createSeries: (name: string, description: string) =>
+    request<Series>("/api/v1/series", json("POST", { name, description })),
+  getSeries: (id: number) => request<SeriesDetail>(`/api/v1/series/${id}`),
   updateMeeting: (id: number, fields: { title?: string; participants?: string[]; agenda?: string }) =>
     request<Meeting>(`/api/v1/meetings/${id}`, json("PATCH", fields)),
   deleteMeeting: (id: number) =>
@@ -91,10 +110,22 @@ export const api = {
     request<{ deleted: boolean; id: number }>(`/api/v1/slack/channels/${id}`, { method: "DELETE" }),
 
   voices: (id: number) => request<VoiceRegistration>(`/api/v1/meetings/${id}/voices`),
-  enrollVoice: (id: number, speaker: string, wav: Blob) => {
+  listSpeakers: () => request<SpeakerProfile[]>("/api/v1/speakers"),
+  speakerPrompt: () => request<{ prompt: string }>("/api/v1/speakers/prompt"),
+  createSpeaker: (name: string, speakerKey: string, audio: Blob, filename = "voice.wav") => {
+    const form = new FormData();
+    form.append("name", name);
+    form.append("speaker_key", speakerKey);
+    form.append("file", audio, filename);
+    return request<SpeakerProfile>("/api/v1/speakers", { method: "POST", body: form });
+  },
+  deleteSpeaker: (id: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/v1/speakers/${id}`, { method: "DELETE" }),
+
+  enrollVoice: (id: number, speaker: string, wav: Blob, filename = "voice.wav") => {
     const form = new FormData();
     form.append("speaker", speaker);
-    form.append("file", wav, "voice.wav");
+    form.append("file", wav, filename);
     return request<VoiceRegistration>(`/api/v1/meetings/${id}/voices`, {
       method: "POST",
       body: form,

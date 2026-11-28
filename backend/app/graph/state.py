@@ -32,3 +32,7 @@ class MeetingState(TypedDict, total=False):
     action_items: list[dict[str, Any]]
     accuracy_score: float
     errors: Annotated[list[str], operator.add]
+    # 정기 회의 회차일 때만: 후보 할 일과 회차 날짜(backend/app/task_tracking.build_context)
+    tracking_context: dict[str, Any] | None
+    # 모델이 돌려준 할 일 매칭 결과(검증 전). None이면 이번에는 반영하지 않습니다.
+    task_tracking: list[dict[str, Any]] | None

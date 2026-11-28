@@ -10,7 +10,9 @@
 지금은 한 줄로만 흐르지만, 나중에 "결정이 없으면 액션을 건너뛴다" 같은
 조건 분기를 add_conditional_edges로 넣을 자리가 노드 경계입니다.
 
-  START → summarize → decisions → actions → quality → END
+  START → summarize → decisions → actions → track → quality → END
+
+track은 정기 회의 회차일 때만 모델을 부릅니다(일반 회의는 바로 통과).
 
 START와 END는 개발자가 만든 함수가 아닙니다.
 "여기서 들어온다 / 여기서 끝난다"를 표시하는 LangGraph의 가상 지점입니다.
@@ -35,6 +37,7 @@ from backend.app.graph.nodes import (
     decisions_node,
     quality_node,
     summarize_node,
+    track_tasks_node,
 )
 from backend.app.graph.state import MeetingState
 
@@ -45,12 +48,14 @@ def build_graph():
     graph.add_node("summarize", summarize_node)
     graph.add_node("decisions", decisions_node)
     graph.add_node("actions", actions_node)
+    graph.add_node("track", track_tasks_node)
     graph.add_node("quality", quality_node)
 
     graph.add_edge(START, "summarize")
     graph.add_edge("summarize", "decisions")
     graph.add_edge("decisions", "actions")
-    graph.add_edge("actions", "quality")
+    graph.add_edge("actions", "track")
+    graph.add_edge("track", "quality")
     graph.add_edge("quality", END)
 
     return graph.compile()
@@ -67,7 +72,7 @@ def get_graph():
     return _APP
 
 
-NODE_ORDER = ("summarize", "decisions", "actions", "quality")
+NODE_ORDER = ("summarize", "decisions", "actions", "track", "quality")
 
 
 def run_meeting_analysis(
@@ -76,6 +81,7 @@ def run_meeting_analysis(
     title: str,
     transcript: list[dict[str, Any]],
     on_step: Any = None,
+    tracking_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Invoke LangGraph and return analysis fields. Analysis always uses the configured LLM (shared/llm.py)."""
     app = get_graph()
@@ -88,6 +94,8 @@ def run_meeting_analysis(
         "action_items": [],
         "accuracy_score": 0.0,
         "errors": [],
+        "tracking_context": tracking_context,
+        "task_tracking": None,
     }
     if on_step is None:
         final = app.invoke(initial)
@@ -110,5 +118,6 @@ def run_meeting_analysis(
         "action_items": final.get("action_items", []),
         "accuracy_score": final.get("accuracy_score", 0.0),
         "errors": final.get("errors", []),
+        "task_tracking": final.get("task_tracking"),
         "engine": "langgraph",
     }
