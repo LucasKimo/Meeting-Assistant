@@ -35,8 +35,16 @@ OLLAMA_MODEL=gemma4:12b  # `ollama list`에 있는 이름
 # OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
 # LLM_TIMEOUT_SEC=300    # 로컬 모델 응답 대기 시간
 # OPENAI_API_KEY=sk-xxx  # LLM_PROVIDER=openai일 때만
-# SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...  # 기본 채널(선택). 챗봇 탭 → 채널 관리에서 여러 채널 등록 가능
+# SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...  # 기본 채널(선택). 웹 상단 Settings → Message channels에서 여러 채널 등록 가능
 # SLACK_WEB_CHANNELS=false  # 인터넷 공개 시: 웹에서 채널 등록·삭제 끄기 (로그인 붙이기 전까지)
+# 이메일 보내기(선택, SMTP). Gmail은 앱 비밀번호. 받는 사람은 웹 Settings ▸ Email에서 저장
+# SMTP_HOST=smtp.gmail.com
+# SMTP_PORT=587
+# SMTP_SECURITY=starttls     # starttls | ssl | none
+# SMTP_USER=you@example.com
+# SMTP_PASSWORD=앱_비밀번호
+# SMTP_FROM=Meeting Recap <you@example.com>
+# EMAIL_WEB_RECIPIENTS=false # 인터넷 공개 시: 웹에서 받는 사람 등록·삭제 끄기
 ASR_WARMUP=true          # 기동 시 모델 로드(선택)
 ```
 

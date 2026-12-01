@@ -2,13 +2,15 @@ import type { SlackChannel } from "./types";
 
 // Slash commands typed in the chatbot input. Anything not starting with "/" is a chatbot question.
 //
+//   /result                             show the selected meeting's summary here (what the Summary page shows)
+//   /result <meeting>                   e.g. "/result Test", "/result #2"
+//   /slack                              selected meeting's summary -> checked channels
+//   /slack <meeting> to <channels>      e.g. "/slack Test to 미팅2", "/slack to 미팅, 개발", "/slack #2 to all"
 //   /message <text>                     post <text> as-is to the checked channels
 //   /message #미팅 #개발 <text>          post to the named channels instead
-//   /result                             selected meeting's summary -> checked channels
-//   /result <meeting> to <channels>     e.g. "/result Test to 미팅2", "/result to 미팅, 개발", "/result #2 to all"
 //   /help                               usage
 //
-// Korean aliases: /메시지, /결과, /도움말.
+// Korean aliases: /결과, /요약, /슬랙, /메시지, /도움말.
 // Natural-language sending ("슬랙으로 보내줘") was removed on purpose: guessing message vs summary
 // from free text misfired and posted wrong messages to real channels.
 
@@ -20,7 +22,10 @@ export interface MeetingRef {
 
 export type SlashCommand =
   | { kind: "message"; text: string; channels?: SlackChannel[] }
-  | { kind: "result"; meetingId?: number; channels?: SlackChannel[] }
+  /** Show a meeting's summary in the chat (nothing is sent). */
+  | { kind: "result"; meetingId?: number }
+  /** Post a meeting's summary to Slack. */
+  | { kind: "slack"; meetingId?: number; channels?: SlackChannel[] }
   | { kind: "help" }
   | { kind: "error"; message: string };
 
@@ -32,16 +37,22 @@ export interface CommandInfo {
 
 export const COMMANDS: CommandInfo[] = [
   {
+    name: "/result",
+    usage: "/result [meeting]",
+    description:
+      "Shows a meeting's summary, decisions and action items here, as on the Summary page. No meeting = the selected one.",
+  },
+  {
+    name: "/slack",
+    usage: "/slack [meeting] [to channel, …]",
+    description:
+      "Posts a meeting's summary to Slack. No meeting = the selected one; no channel = the checked ones. “to all” = every channel.",
+  },
+  {
     name: "/message",
     usage: "/message [#channel…] <text>",
     description:
-      "Posts the text as-is. Put #channels first to choose them; otherwise the checked channels.",
-  },
-  {
-    name: "/result",
-    usage: "/result [meeting] [to channel, …]",
-    description:
-      "Posts a meeting's summary. No meeting = the selected one; no channel = the checked ones. “to all” = every channel.",
+      "Posts the text to Slack as-is. Put #channels first to choose them; otherwise the checked channels.",
   },
   {
     name: "/help",
@@ -56,7 +67,11 @@ const ALIASES: Record<string, string> = {
   "/메시지": "/message",
   "/result": "/result",
   "/results": "/result",
+  "/summary": "/result",
   "/결과": "/result",
+  "/요약": "/result",
+  "/slack": "/slack",
+  "/슬랙": "/slack",
   "/help": "/help",
   "/도움말": "/help",
 };
@@ -154,13 +169,19 @@ export function parseSlash(
     return { kind: "message", text: body.trim(), channels: found };
   }
 
-  // /result [meeting] [to channels]
+  // /result [meeting] · /slack [meeting] [to channels]
   let meetingSpec = rest;
   let channelSpec = "";
   const to = rest.match(/(?:^|\s)to\s+(.+)$/i);
   if (to) {
     channelSpec = to[1];
     meetingSpec = rest.slice(0, to.index).trim();
+  }
+  if (name === "/result" && channelSpec) {
+    return {
+      kind: "error",
+      message: `/result only shows the summary here. To post it to Slack, use /slack ${rest}`,
+    };
   }
   let meetingId: number | undefined;
   if (meetingSpec) {
@@ -173,14 +194,16 @@ export function parseSlash(
     }
     if (Array.isArray(found)) {
       const names = found.map((m) => `#${m.id} ${m.title}`).join(", ");
+      const example = name === "/slack" ? `/slack #${found[0].id} to …` : `/result #${found[0].id}`;
       return {
         kind: "error",
-        message: `Several meetings match “${meetingSpec}”: ${names}. Pick one by number (e.g. /result #${found[0].id} to …).`,
+        message: `Several meetings match “${meetingSpec}”: ${names}. Pick one by number (e.g. ${example}).`,
       };
     }
     meetingId = found.id;
   }
-  if (!channelSpec) return { kind: "result", meetingId };
+  if (name === "/result") return { kind: "result", meetingId };
+  if (!channelSpec) return { kind: "slack", meetingId };
   const { found, unknown } = resolveChannels(channelSpec, channels);
   if (unknown.length || found.length === 0) {
     return {
@@ -188,5 +211,5 @@ export function parseSlash(
       message: `Unknown channel: ${unknown.join(", ") || channelSpec}. Registered: ${channelList(channels)}`,
     };
   }
-  return { kind: "result", meetingId, channels: found };
+  return { kind: "slack", meetingId, channels: found };
 }

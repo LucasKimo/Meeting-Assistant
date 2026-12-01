@@ -15,13 +15,19 @@ CORS는 웹 화면(다른 포트)의 브라우저 요청을 받기 위한 허용
   POST /api/v1/meetings/{id}/slack   슬랙 Incoming Webhook (body.channel_id로 채널 선택)
   GET/POST/DELETE /api/v1/slack/channels  웹에서 등록한 슬랙 채널 (주소는 가려서 응답)
   POST /api/v1/slack/message         직접 쓴 메시지를 채널로 보내기
+  POST /api/v1/meetings/{id}/email   회의 요약을 이메일로 (SMTP, body.recipient_ids / addresses)
+  GET/POST/DELETE /api/v1/email/recipients  저장한 받는 사람 + SMTP 설정 상태
   POST /api/v1/meetings/{id}/voices  목소리 임베딩 등록 (그 회의에서만)
   GET/POST/DELETE /api/v1/speakers   회의와 무관한 저장 화자 (POST /meetings의 speaker_ids로 연결)
   POST /api/v1/meetings/{id}/live    실시간 발화 (Whisper + 화자 매칭, 회의록에 저장)
   POST /api/v1/meetings/{id}/live/partial  말하는 도중 중간 인식 (저장 안 함)
   POST /api/v1/meetings/{id}/finish  회의 종료 후 분석 그래프 실행
+  POST /api/v1/meetings/{id}/speakers/rename  Speaker 1 → 실명 (회의록·요약·액션·할 일까지)
+  POST /api/v1/meetings/{id}/headline  한 줄 요약이 없는 예전 요약에 한 줄 요약 만들기
   GET/POST /api/v1/series            정기 회의 목록·생성, GET /series/{id} 상세(회차·할 일)
   GET /api/v1/meetings/{id}/task-changes  이번 회차의 변경 사항(근거 발언 포함)
+  /api/v1/capture/*                  장치 재생음 녹음(Windows WASAPI loopback). 로컬 앱 요청만 받음
+      GET devices(+inputs: 마이크) · POST {id}/start {device_index, mic_index?} · GET {id}/status · POST {id}/stop · POST {id}/finish · GET active
 
 파일 전사(pyannote + Qwen3)는 ASR 프로세스(:8001)가 맡습니다.
 웹 화면이 그 결과를 받아 이 서버의 회의록 저장 API로 SQLite에 넣습니다.
@@ -30,10 +36,11 @@ CORS는 웹 화면(다른 포트)의 브라우저 요청을 받기 위한 허용
 from __future__ import annotations
 
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
@@ -46,7 +53,7 @@ from asr.app.services.audio_utils import load_audio_bytes_16k  # noqa: E402
 from backend.app import voice_engine  # noqa: E402
 from backend.app.graph.chat import run_chat  # noqa: E402
 from backend.app.graph.workflow import run_meeting_analysis  # noqa: E402
-from backend.app import final_asr, slack_export, task_tracking  # noqa: E402
+from backend.app import email_export, final_asr, slack_export, system_capture, task_tracking  # noqa: E402
 from shared import config, db, llm  # noqa: E402
 from shared.i18n import reset_lang, set_lang, tr  # noqa: E402
 from shared.jobs import JobStore  # noqa: E402
@@ -57,10 +64,13 @@ from shared.schemas import (  # noqa: E402
     HealthResponse,
     MeetingCreate,
     MeetingUpdate,
+    EmailRecipientCreate,
+    EmailSendRequest,
     SeriesCreate,
     SlackChannelCreate,
     SlackMessageRequest,
     SlackSendRequest,
+    SpeakerRename,
     TranscriptPayload,
 )
 
@@ -241,6 +251,7 @@ def analyze(payload: AnalyzeRequest, report=None):
     updated = db.update_meeting(
         payload.meeting_id,
         summary=result["summary"],
+        headline=result.get("headline", ""),
         decisions=result["decisions"],
         action_items=result["action_items"],
         status="analyzed",
@@ -283,21 +294,68 @@ def start_finish_job(meeting_id: int):
     """회의 종료(최종 전사 + 분석)를 백그라운드에서 돌립니다. 조건 검사는 바로 합니다."""
     _check_can_finish(meeting_id)
 
-    def work(job):
-        will_refine = config.FINAL_ASR and final_asr.live_clip_dir(meeting_id).is_dir()
-        asr_end = 45 if will_refine else 0
-        if will_refine:
-            job.report(0, tr("최종 전사 준비 중…", "Preparing the final transcript…"))
-        try:
-            final = final_asr.refine_transcript(meeting_id, report=job.span(0, asr_end) if will_refine else None)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[final-asr] failed, keeping live transcript: {exc}")
-            final = {"status": "failed", "error": str(exc)[:300]}
-        result = analyze(AnalyzeRequest(meeting_id=meeting_id), report=job.span(asr_end, 100))
-        result["final_asr"] = final
-        return result
+    return {"job_id": _start_once(meeting_id, "finish", lambda job: _finish_work(meeting_id, job))}
 
-    return {"job_id": _start_once(meeting_id, "finish", work)}
+
+def _is_device_meeting(meeting: dict) -> bool:
+    return (meeting or {}).get("audio_source") == "device"
+
+
+def _device_segments(meeting_id: int) -> list[dict]:
+    return [s for m in system_capture.list_manifests(meeting_id) for s in m.get("segments", [])]
+
+
+def _finish_work(meeting_id: int, job):
+    """최종 전사 → 분석. 장치 녹음이면 저장된 조각 전체를 기준으로 최종 전사를 합니다."""
+    device = _is_device_meeting(db.get_meeting(meeting_id) or {})
+    if device:
+        will_refine = config.FINAL_ASR and bool(_device_segments(meeting_id))
+    else:
+        will_refine = config.FINAL_ASR and final_asr.live_clip_dir(meeting_id).is_dir()
+    asr_end = 45 if will_refine else 0
+    if will_refine:
+        job.report(0, tr("최종 전사 준비 중…", "Preparing the final transcript…"))
+    span = job.span(0, asr_end) if will_refine else None
+    try:
+        if device:
+            final = final_asr.refine_capture(meeting_id, report=span)
+        else:
+            final = final_asr.refine_transcript(meeting_id, report=span)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[final-asr] failed, keeping live transcript: {exc}")
+        final = {"status": "failed", "error": str(exc)[:300]}
+        if device:
+            segs = _device_segments(meeting_id)
+            final.update(
+                source="device",
+                segments=len(segs),
+                untranscribed=sum(1 for x in segs if x.get("live", {}).get("status") != "ok"),
+            )
+    if not ((db.get_meeting(meeting_id) or {}).get("transcript") or []):
+        raise RuntimeError(
+            tr(
+                "받아 적은 발화가 없습니다. 최종 전사를 다시 시도하세요. 녹음 파일은 보존했습니다.",
+                "No words were transcribed. Retry the final transcript; the recording is kept.",
+            )
+            + (f" ({final.get('error')})" if final.get("error") else "")
+        )
+    result = analyze(AnalyzeRequest(meeting_id=meeting_id), report=job.span(asr_end, 100))
+    result["final_asr"] = final
+    if device:
+        errors = (result.get("analysis_meta") or {}).get("errors") or []
+        complete = final.get("status") == "ok" and not final.get("untranscribed") and not errors
+        result["complete"] = complete
+        result["capture"] = [
+            {k: m.get(k) for k in ("capture_id", "state", "seconds", "error", "disconnected_at", "device")}
+            | {"path": str(Path(m["_dir"]) / "device.wav")}
+            for m in system_capture.list_manifests(meeting_id)
+        ]
+        if complete and not config.KEEP_LIVE_AUDIO:
+            # 전부 성공했을 때만 원본·조각을 지웁니다(종료 기록인 manifest는 남김).
+            final["audio_deleted"] = final_asr.delete_capture_audio(
+                meeting_id
+            ) + final_asr.delete_audio_except_enrollment(meeting_id)
+    return result
 
 
 @app.get("/api/v1/jobs/{job_id}")
@@ -365,8 +423,53 @@ def patch_meeting(meeting_id: int, payload: MeetingUpdate):
     )
 
 
+@app.post("/api/v1/meetings/{meeting_id}/speakers/rename")
+def rename_meeting_speakers(meeting_id: int, payload: SpeakerRename):
+    """회의록의 화자 이름(Speaker 1 등)을 실명으로 바꿉니다. 요약·결정·액션·할 일 추적도 함께 바뀝니다."""
+    meeting = db.get_meeting(meeting_id)
+    if not meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    present = {str(u.get("speaker")) for u in meeting.get("transcript") or [] if u.get("speaker")}
+    mapping: dict[str, str] = {}
+    for old, new in payload.renames.items():
+        new = " ".join(str(new).split())
+        if not new:
+            continue  # empty box: keep that speaker as is
+        if len(new) > 50:
+            raise HTTPException(status_code=400, detail=tr("이름은 50자 이하로 적으세요.", "Keep names to 50 characters or fewer."))
+        if old not in present:
+            raise HTTPException(
+                status_code=400,
+                detail=tr(f"회의록에 없는 화자입니다: {old}", f"No such speaker in the transcript: {old}"),
+            )
+        mapping[old] = new
+    return db.rename_speakers(meeting_id, mapping)
+
+
+@app.post("/api/v1/meetings/{meeting_id}/headline")
+def make_meeting_headline(meeting_id: int):
+    """요약은 있는데 한 줄 요약이 없는 회의(이 기능 전에 만든 요약)에 한 줄 요약을 만들어 저장합니다."""
+    from backend.app.graph.nodes import make_headline
+
+    meeting = db.get_meeting(meeting_id)
+    if not meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    if meeting.get("headline") or not (meeting.get("summary") or "").strip():
+        return meeting
+    try:
+        headline = make_headline(meeting.get("title", ""), meeting["summary"])
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=_llm_detail(tr("한 줄 요약 실패", "One-line summary failed"), exc)
+        ) from exc
+    if not headline:
+        raise HTTPException(status_code=502, detail=tr("한 줄 요약을 만들지 못했습니다.", "Could not write a one-line summary."))
+    return db.update_meeting(meeting_id, headline=headline)
+
+
 @app.delete("/api/v1/meetings/{meeting_id}")
 def remove_meeting(meeting_id: int):
+    system_capture.forget(meeting_id)  # stop a recording into it first
     if not db.delete_meeting(meeting_id):
         raise HTTPException(status_code=404, detail="Meeting not found")
     return {"deleted": True, "id": meeting_id}
@@ -438,6 +541,57 @@ def remove_slack_channel(channel_id: int):
     if not db.delete_slack_channel(channel_id):
         raise HTTPException(status_code=404, detail="Slack channel not found")
     return {"deleted": True, "id": channel_id}
+
+
+@app.post("/api/v1/meetings/{meeting_id}/email")
+def send_meeting_email(meeting_id: int, payload: EmailSendRequest):
+    """회의 요약을 이메일 한 통으로 보냅니다(받는 사람 모두 To). SMTP 설정은 email_export.py 머리 주석."""
+    try:
+        return email_export.send_meeting(meeting_id, payload.recipient_ids, payload.addresses)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+def _require_email_editing() -> None:
+    if not config.EMAIL_WEB_RECIPIENTS:
+        raise HTTPException(
+            status_code=403,
+            detail=tr(
+                "웹에서 받는 사람을 바꾸는 기능이 꺼져 있습니다 (EMAIL_WEB_RECIPIENTS=false).",
+                "Changing email recipients from the web is turned off (EMAIL_WEB_RECIPIENTS=false).",
+            ),
+        )
+
+
+@app.get("/api/v1/email/recipients")
+def email_recipients():
+    return {
+        "recipients": email_export.list_recipients(),
+        "editable": config.EMAIL_WEB_RECIPIENTS,
+        **email_export.status(),
+    }
+
+
+@app.post("/api/v1/email/recipients")
+def add_email_recipient(payload: EmailRecipientCreate):
+    _require_email_editing()
+    try:
+        return email_export.add_recipient(payload.name, payload.address)
+    except ValueError as exc:
+        status = 409 if isinstance(exc, db.DuplicateRecipientError) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+@app.delete("/api/v1/email/recipients/{recipient_id}")
+def remove_email_recipient(recipient_id: int):
+    _require_email_editing()
+    if not db.delete_email_recipient(recipient_id):
+        raise HTTPException(status_code=404, detail="Recipient not found")
+    return {"deleted": True, "id": recipient_id}
 
 
 @app.post("/api/v1/chat")
@@ -543,12 +697,14 @@ async def enroll_voice(
     meeting_id: int,
     speaker: str = Form(...),
     file: UploadFile = File(...),
+    add: bool = Form(False),
 ):
+    """add=true: 참가자가 아닌 새 이름이면 참가자로 더하고 등록합니다(이미 만든 회의에 사람 추가)."""
     data = await file.read()
     suffix = Path(file.filename or "voice.wav").suffix or ".wav"
     try:
         wav = load_audio_bytes_16k(data, suffix=suffix)
-        return await run_in_threadpool(voice_engine.enroll, meeting_id, speaker, wav)
+        return await run_in_threadpool(voice_engine.enroll, meeting_id, speaker, wav, add)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
@@ -588,6 +744,15 @@ def _check_can_finish(meeting_id: int) -> None:
     meeting = db.get_meeting(meeting_id)
     if not meeting:
         raise HTTPException(status_code=404, detail="Meeting not found")
+    if _is_device_meeting(meeting):
+        # 장치 재생음(강의·통화): 등록되지 않은 화자는 미확인으로 남기므로 전원 등록이 필요 없습니다.
+        # Whisper가 전부 실패했어도 저장된 조각이 있으면 최종 전사로 받아 적을 수 있습니다.
+        if _device_segments(meeting_id) or (meeting.get("transcript") or []):
+            return
+        raise HTTPException(
+            status_code=400,
+            detail=tr("녹음된 말소리가 없습니다.", "No speech was recorded."),
+        )
     view = voice_engine.registration_view(meeting_id)
     if not view or not view["ready"]:
         raise HTTPException(
@@ -635,6 +800,186 @@ def save_transcript(meeting_id: int, payload: TranscriptPayload):
         transcript=utterances,
         status="transcribed",
     )
+
+
+# ── 장치 재생음 녹음 (Windows WASAPI loopback) ────────────────
+#
+# 녹음 시작은 이 PC의 스피커·헤드셋 소리를 받는 일이라, 같은 PC의 신뢰하는 앱만 부를 수 있게 합니다.
+#   1) 접속한 주소가 loopback(127.0.0.1, ::1)  — 다른 PC에서 온 요청 차단
+#   2) Host가 localhost/127.0.0.1/[::1]         — DNS rebinding 차단
+#   3) Origin이 있으면 CAPTURE_ALLOWED_ORIGINS 안 — 다른 웹사이트의 fetch 차단
+#   4) X-Meeting-Capture: 1 헤더                 — 단순 form POST(사전 확인 없이 가는 요청) 차단
+# Vite 개발 서버 프록시를 거치면 접속 주소는 127.0.0.1, Host는 127.0.0.1:<백엔드 포트>로 바뀌고,
+# Origin은 브라우저가 보낸 화면 주소(http://localhost:5180)가 그대로 옵니다.
+# CORS가 *라서 브라우저 쪽 차단에 기대지 않고 서버가 직접 검사합니다.
+
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_FINISH_LOCK = threading.Lock()
+
+
+def _host_name(host: str) -> str:
+    host = (host or "").strip().lower()
+    if host.startswith("["):  # [::1]:8000
+        return host[1 : host.find("]")] if "]" in host else host
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+
+def require_local_app(request: Request) -> None:
+    client = request.client.host if request.client else ""
+    if not (client == "::1" or client.startswith("127.")):
+        raise HTTPException(
+            status_code=403,
+            detail=tr("이 PC에서 실행한 앱만 녹음을 제어할 수 있습니다.", "Only apps on this PC can control recording."),
+        )
+    if _host_name(request.headers.get("host", "")) not in _LOCAL_HOSTS:
+        raise HTTPException(status_code=403, detail=tr("허용되지 않은 Host입니다.", "Host not allowed."))
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    if origin and origin not in config.CAPTURE_ALLOWED_ORIGINS:
+        raise HTTPException(
+            status_code=403,
+            detail=tr(f"허용되지 않은 화면 주소입니다: {origin}", f"Origin not allowed: {origin}"),
+        )
+    if request.headers.get("x-meeting-capture") != "1":
+        raise HTTPException(
+            status_code=403, detail=tr("녹음 제어 헤더가 없습니다.", "Missing the recording-control header.")
+        )
+
+
+_local = [Depends(require_local_app)]
+
+
+@app.get("/api/v1/capture/devices", dependencies=_local)
+def capture_devices():
+    return system_capture.availability()
+
+
+@app.get("/api/v1/capture/active", dependencies=_local)
+def capture_active():
+    session = system_capture.active()
+    return {"active": session is not None, "meeting_id": session.meeting_id if session else None}
+
+
+@app.post("/api/v1/capture/{meeting_id}/start", dependencies=_local)
+def capture_start(meeting_id: int, payload: dict = Body(default={})):
+    if not db.get_meeting(meeting_id):
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    info = system_capture.availability()
+    if not info["available"]:
+        raise HTTPException(status_code=400, detail=info["reason"])
+    devices = {d["index"]: d for d in info["devices"]}
+    index = payload.get("device_index")
+    if index is None:
+        index = next((d["index"] for d in info["devices"] if d["default"]), info["devices"][0]["index"])
+    if index not in devices:
+        raise HTTPException(
+            status_code=400,
+            detail=tr("출력 장치를 찾을 수 없습니다. 목록을 새로고침하세요.", "Output device not found. Refresh the list."),
+        )
+    # 온라인 회의에서 내 목소리도 남기려면 마이크를 함께 엽니다(두 소리를 섞어 한 녹음으로).
+    mic_index = payload.get("mic_index")
+    if mic_index is not None and mic_index not in {d["index"] for d in info.get("inputs") or []}:
+        raise HTTPException(
+            status_code=400,
+            detail=tr("마이크를 찾을 수 없습니다. 목록을 새로고침하세요.", "Microphone not found. Refresh the list."),
+        )
+    try:
+        session = system_capture.start(meeting_id, int(index), None if mic_index is None else int(mic_index))
+    except system_capture.BusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=502, detail=f"{tr('장치를 열지 못했습니다', 'Could not open the device')}: {exc}"
+        ) from exc
+    db.update_meeting(meeting_id, audio_source="device")
+    return session.status()
+
+
+@app.get("/api/v1/capture/{meeting_id}/status", dependencies=_local)
+def capture_status(meeting_id: int, since_seq: int | None = None):
+    """웹이 녹음 중 0.5초마다 부릅니다. 이 호출이 끊기면 30초 뒤 녹음을 멈춥니다(탭 닫힘)."""
+    session = system_capture.session_for(meeting_id)
+    if session is None:
+        return {"active": False, "meeting_id": meeting_id, "state": None}
+    return session.status(since_seq)
+
+
+@app.post("/api/v1/capture/{meeting_id}/stop", dependencies=_local)
+def capture_stop(meeting_id: int):
+    """남은 오디오까지 저장하고 파일을 닫은 뒤 돌아옵니다."""
+    result = system_capture.stop(meeting_id)
+    if result is None:
+        raise HTTPException(
+            status_code=404, detail=tr("이 회의의 장치 녹음이 없습니다.", "No device recording for this meeting.")
+        )
+    return result
+
+
+def _record_finish(folder: Path, job_id: str, status: str) -> None:
+    import json
+
+    try:
+        data = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        current = data.get("finish") or {}
+        if status == "running" and current.get("job_id") == job_id:
+            return  # the job already finished and recorded done/error
+        data["finish"] = {"job_id": job_id, "status": status}
+        system_capture.write_manifest(folder, data)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[capture] could not record the finish job: {exc}")
+
+
+@app.post("/api/v1/capture/{meeting_id}/finish", dependencies=_local)
+def capture_finish(meeting_id: int, payload: dict = Body(default={})):
+    """녹음 중이면 멈춰 저장을 확인한 뒤, 회의 종료(최종 전사 + 분석)를 한 번만 시작합니다.
+
+    같은 녹음으로 다시 부르면(중복 클릭·재시도·완료 후 재클릭) 이미 시작한 작업의 id를 돌려줍니다.
+    이전 작업이 실패했거나 최종 전사가 실패했을 때만 {"retry": true}로 새로 시작합니다.
+    """
+    retry = bool(payload.get("retry"))
+    with _FINISH_LOCK:
+        saved = system_capture.stop(meeting_id)
+        if saved is not None and not saved["saved"]:
+            raise HTTPException(
+                status_code=500,
+                detail=tr(
+                    f"녹음 저장 실패: {saved.get('error')}. 저장된 부분은 보존했습니다: {saved.get('path')}",
+                    f"Saving the recording failed: {saved.get('error')}. What was saved is kept: {saved.get('path')}",
+                ),
+            )
+        manifests = system_capture.list_manifests(meeting_id)
+        if not manifests:
+            raise HTTPException(
+                status_code=404, detail=tr("이 회의의 장치 녹음이 없습니다.", "No device recording for this meeting.")
+            )
+        latest = manifests[-1]
+        record = latest.get("finish") or {}
+        job = JOBS.get(record.get("job_id") or "")
+        if job is not None:
+            result = job.result or {}
+            failed = job.status == "error" or (
+                job.status == "done"
+                and (((result.get("final_asr") or {}).get("status") == "failed") or result.get("complete") is False)
+            )
+            if job.status == "running" or not (retry and failed):
+                return {"job_id": job.id, "saved": saved, "reused": True}
+        elif record.get("status") == "done" and not retry:
+            # 백엔드를 다시 켠 뒤: 작업 기록은 메모리에서 사라졌지만 이미 끝난 녹음입니다.
+            return {"job_id": None, "already_finished": True, "saved": saved}
+        _check_can_finish(meeting_id)
+        folder = Path(latest["_dir"])
+
+        def work(job):
+            try:
+                result = _finish_work(meeting_id, job)
+            except Exception:
+                _record_finish(folder, job.id, "error")
+                raise
+            _record_finish(folder, job.id, "done")
+            return result
+
+        job_id = _start_once(meeting_id, "finish", work)
+        _record_finish(folder, job_id, "running")
+        return {"job_id": job_id, "saved": saved, "reused": False}
 
 
 def main() -> None:

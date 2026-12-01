@@ -1,4 +1,9 @@
+import { getLang } from "./prefs";
 import type {
+  CaptureDevices,
+  CaptureFinish,
+  CaptureSaved,
+  CaptureStatus,
   ChatMessage,
   ChatResponse,
   ChatSession,
@@ -7,6 +12,8 @@ import type {
   PartialResult,
   SlackChannel,
   SlackChannelList,
+  EmailRecipient,
+  EmailRecipientList,
   Series,
   SeriesDetail,
   SessionChanges,
@@ -28,10 +35,10 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // X-Lang: the UI is English-only, so error messages, chatbot answers and analysis
-  // results come back in English (see shared/i18n.py).
+  // X-Lang: the output language from Settings ▸ Language (English by default). Error messages,
+  // chatbot answers and analysis results come back in it (see shared/i18n.py). Menus stay English.
   const headers = new Headers(init?.headers);
-  headers.set("X-Lang", "en");
+  headers.set("X-Lang", getLang());
   let res: Response;
   try {
     res = await fetch(path, { ...init, headers });
@@ -90,6 +97,10 @@ export const api = {
       `/api/v1/meetings/${id}/transcript`,
       json("PUT", { meeting_id: id, utterances, source }),
     ),
+  /** Rename transcript speakers (e.g. "Speaker 1" → a real name); summary, actions and tasks follow. */
+  renameSpeakers: (id: number, renames: Record<string, string>) =>
+    request<Meeting>(`/api/v1/meetings/${id}/speakers/rename`, json("POST", { renames })),
+  makeHeadline: (id: number) => request<Meeting>(`/api/v1/meetings/${id}/headline`, { method: "POST" }),
   analyze: (id: number) =>
     request<Meeting>("/api/v1/meetings/analyze", json("POST", { meeting_id: id })),
   finish: (id: number) => request<Meeting>(`/api/v1/meetings/${id}/finish`, { method: "POST" }),
@@ -102,6 +113,16 @@ export const api = {
     request<{ channel?: string; text: string }>(
       "/api/v1/slack/message",
       json("POST", { text, channel_id: channelId }),
+    ),
+  listEmailRecipients: () => request<EmailRecipientList>("/api/v1/email/recipients"),
+  addEmailRecipient: (name: string, address: string) =>
+    request<EmailRecipient>("/api/v1/email/recipients", json("POST", { name, address })),
+  deleteEmailRecipient: (id: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/v1/email/recipients/${id}`, { method: "DELETE" }),
+  sendEmail: (id: number, recipientIds: number[], addresses: string[]) =>
+    request<{ title: string; to: string[] }>(
+      `/api/v1/meetings/${id}/email`,
+      json("POST", { recipient_ids: recipientIds, addresses }),
     ),
   listSlackChannels: () => request<SlackChannelList>("/api/v1/slack/channels"),
   addSlackChannel: (name: string, webhookUrl: string) =>
@@ -122,9 +143,11 @@ export const api = {
   deleteSpeaker: (id: number) =>
     request<{ deleted: boolean; id: number }>(`/api/v1/speakers/${id}`, { method: "DELETE" }),
 
-  enrollVoice: (id: number, speaker: string, wav: Blob, filename = "voice.wav") => {
+  /** add: a name that is not a participant yet becomes one (someone joining a meeting already made). */
+  enrollVoice: (id: number, speaker: string, wav: Blob, filename = "voice.wav", add = false) => {
     const form = new FormData();
     form.append("speaker", speaker);
+    if (add) form.append("add", "true");
     form.append("file", wav, filename);
     return request<VoiceRegistration>(`/api/v1/meetings/${id}/voices`, {
       method: "POST",
@@ -197,7 +220,7 @@ function uploadForm<T>(url: string, form: FormData, onUpload?: (fraction: number
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
-    xhr.setRequestHeader("X-Lang", "en");
+    xhr.setRequestHeader("X-Lang", getLang());
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onUpload?.(e.loaded / e.total);
     };
@@ -238,6 +261,38 @@ export const jobs = {
     form.append("file", file);
     const { job_id } = await uploadForm<{ job_id: string }>("/asr/jobs/transcribe", form, onUpload);
     return waitForJob<TranscribeResponse>(`/asr/jobs/${job_id}`, onUpdate);
+  },
+};
+
+// Device audio recording. The backend only takes these from apps on this PC; the custom header
+// (plus the Origin/Host checks on the server) keeps other websites from starting a recording.
+const CAPTURE = { "X-Meeting-Capture": "1" };
+const captureJson = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json", ...CAPTURE },
+  body: JSON.stringify(body),
+});
+
+export const capture = {
+  devices: () => request<CaptureDevices>("/api/v1/capture/devices", { headers: CAPTURE }),
+  active: () => request<{ active: boolean; meeting_id: number | null }>("/api/v1/capture/active", { headers: CAPTURE }),
+  start: (meetingId: number, deviceIndex: number | null, micIndex: number | null = null) =>
+    request<CaptureStatus>(
+      `/api/v1/capture/${meetingId}/start`,
+      captureJson("POST", { device_index: deviceIndex, mic_index: micIndex }),
+    ),
+  status: (meetingId: number, sinceSeq?: number) =>
+    request<CaptureStatus>(
+      `/api/v1/capture/${meetingId}/status${sinceSeq != null ? `?since_seq=${sinceSeq}` : ""}`,
+      { headers: CAPTURE },
+    ),
+  stop: (meetingId: number) => request<CaptureSaved>(`/api/v1/capture/${meetingId}/stop`, captureJson("POST", {})),
+  /** Stop (if needed), check the save, then start the meeting-end job once; repeat calls get the same job. */
+  finish: async (meetingId: number, retry: boolean, onUpdate?: OnJob) => {
+    const res = await request<CaptureFinish>(`/api/v1/capture/${meetingId}/finish`, captureJson("POST", { retry }));
+    if (!res.job_id) return { saved: res.saved, meeting: await api.getMeeting(meetingId), alreadyFinished: true };
+    const meeting = await waitForJob<Meeting>(`/api/v1/jobs/${res.job_id}`, onUpdate);
+    return { saved: res.saved, meeting, alreadyFinished: false };
   },
 };
 

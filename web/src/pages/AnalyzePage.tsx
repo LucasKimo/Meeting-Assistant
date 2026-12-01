@@ -1,26 +1,39 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, jobs } from "../api";
 import { MeetingView } from "../components/MeetingView";
+import { SpeakerNames } from "../components/SpeakerNames";
 import { Icon } from "../components/Icon";
 import { ProgressBar, fromJob, type Progress } from "../components/ProgressBar";
 import { Status, fail, ok, type StatusMsg } from "../components/Status";
 import { Section } from "../components/Section";
-import type { Meeting } from "../types";
+import { SlackPanel, channelLabel } from "../components/SlackPanel";
+import { EmailPanel } from "../components/EmailPanel";
+import type { Meeting, SlackChannel } from "../types";
 
 interface Props {
   meetingId: number | null;
   /** Bumps whenever any tab changes a meeting (e.g. "End meeting and create notes" in step 3). */
   rev: number;
   onUpdated: () => void;
+  /** Go to Settings (Webhooks for Slack channels, Email for recipients). */
+  onOpenSettings: (section: "webhooks" | "email") => void;
 }
 
 // Shows the analysis saved for the selected meeting. "End meeting and create notes" runs the
 // same LangGraph analysis and saves it, so its result appears here too.
-export function AnalyzePage({ meetingId, rev, onUpdated }: Props) {
+export function AnalyzePage({ meetingId, rev, onUpdated, onOpenSettings }: Props) {
   const [status, setStatus] = useState<StatusMsg | null>(null);
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
+  // Which share panel is open under the buttons (one at a time).
+  const [share, setShare] = useState<"slack" | "email" | null>(null);
+  const slackOpen = share === "slack";
+  const [slackSelected, setSlackSelected] = useState<SlackChannel[]>([]);
+  const [sending, setSending] = useState(false);
+  const [slackStatus, setSlackStatus] = useState<StatusMsg | null>(null);
+  // Set after speakers are renamed: the summary text was patched word by word, so offer a rewrite.
+  const [renamedHint, setRenamedHint] = useState(false);
 
   useEffect(() => {
     if (meetingId == null) {
@@ -41,14 +54,52 @@ export function AnalyzePage({ meetingId, rev, onUpdated }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meetingId, rev]);
 
+  // Summaries made before one-line summaries existed: write the line once, the first time it is shown.
+  const needsHeadline = meeting && meeting.id === meetingId && meeting.summary && !meeting.headline ? meeting.id : null;
+  useEffect(() => {
+    if (needsHeadline == null) return;
+    let cancelled = false;
+    api
+      .makeHeadline(needsHeadline)
+      .then((m) => !cancelled && setMeeting((cur) => (cur && cur.id === m.id ? { ...cur, headline: m.headline } : cur)))
+      .catch(() => undefined); // the head just shows no line
+    return () => {
+      cancelled = true;
+    };
+  }, [needsHeadline]);
+
   useEffect(() => {
     if (!running) setStatus(null);
+    setSlackStatus(null);
+    setRenamedHint(false);
   }, [meetingId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Post this meeting's summary to every checked channel at once; report each channel. */
+  async function sendToSlack() {
+    if (meetingId == null || slackSelected.length === 0) return;
+    const targets = slackSelected;
+    setSending(true);
+    setSlackStatus(null);
+    const results = await Promise.allSettled(targets.map((c) => api.sendSlack(meetingId, c.id)));
+    const sent: string[] = [];
+    const failed: string[] = [];
+    results.forEach((r, i) => {
+      if (r.status === "fulfilled") sent.push(channelLabel(targets[i]));
+      else failed.push(`${channelLabel(targets[i])}: ${errorMessage(r.reason)}`);
+    });
+    setSending(false);
+    if (failed.length === 0) setSlackStatus(ok(`Sent the summary to ${sent.join(", ")}.`));
+    else
+      setSlackStatus(
+        fail((sent.length ? `Sent to ${sent.join(", ")}. ` : "") + `Failed — ${failed.join(" · ")}`),
+      );
+  }
 
   async function run() {
     if (meetingId == null) return setStatus(fail("Choose a meeting."));
     setRunning(true);
     setStatus(null);
+    setRenamedHint(false);
     setProgress({ percent: 0, message: "Starting…", active: true });
     try {
       setMeeting(await jobs.analyze(meetingId, (state) => setProgress(fromJob(state))));
@@ -62,36 +113,116 @@ export function AnalyzePage({ meetingId, rev, onUpdated }: Props) {
     }
   }
 
+  // Card head: the meeting itself (when / which series, its name, the gist of the summary).
+  const current = meeting && meeting.id === meetingId ? meeting : null;
+  const headLabel = current
+    ? [
+        current.created_at?.slice(0, 16),
+        current.series ? `${current.series.name} · Session ${current.series.session_no}` : "One-off meeting",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "Meeting summary";
+  const headTitle = current ? current.title : meetingId == null ? "No meeting chosen" : "Loading…";
+  const gist = current?.summary ? current.headline || null : null;
+
   const analyzed = Boolean(meeting && (meeting.summary || meeting.decisions?.length || meeting.action_items?.length));
 
   return (
-    <Section label={"Analysis"} title={"Summary, decisions, actions"}
-      intro={
-        <>
-          <p className="muted">
-              {"Builds the meeting summary from the transcript (summary → decisions → action items → check) and saves it. “End meeting and create notes” on the Live meeting page makes the same summary, and it shows up here."}
-          </p>
-        </>
-      }
+    <Section
+      label={headLabel}
+      title={headTitle}
+      intro={gist ? <p className="summary-gist">{gist}</p> : undefined}
     >
       <div className="row">
-        <button onClick={run} disabled={running || meetingId == null}>
-          <Icon name="sparkle" />
-          {analyzed ? "Regenerate summary" : "Create meeting summary"}
-        </button>
+        {analyzed ? (
+          <>
+            {/* With a summary, sharing it is the main action; rewriting it is the rare one. */}
+            <button
+              onClick={() => setShare((o) => (o === "slack" ? null : "slack"))}
+              aria-expanded={slackOpen}
+              aria-controls="summary-slack"
+            >
+              <Icon name="send" />
+              {"Send to Slack"}
+            </button>
+            <button
+              className="secondary"
+              onClick={() => setShare((o) => (o === "email" ? null : "email"))}
+              aria-expanded={share === "email"}
+              aria-controls="summary-email"
+            >
+              <Icon name="mail" />
+              {"Send by Email"}
+            </button>
+            <button
+              className="ghost"
+              onClick={run}
+              disabled={running}
+              title="Write the summary, decisions and action items again from the transcript"
+            >
+              <Icon name="refresh" />
+              {"Regenerate"}
+            </button>
+          </>
+        ) : (
+          <button onClick={run} disabled={running || meetingId == null}>
+            <Icon name="sparkle" />
+            {"Create meeting summary"}
+          </button>
+        )}
+      </div>
+      {/* Kept mounted while closed so the checked channels are ready when it opens. */}
+      <div id="summary-slack" className="summary-slack" hidden={!slackOpen || !analyzed}>
+        <SlackPanel
+          selected={slackSelected}
+          onSelect={setSlackSelected}
+          onSend={sendToSlack}
+          sending={sending}
+          rev={rev}
+          onManage={() => onOpenSettings("webhooks")}
+        />
+        <Status msg={slackStatus} />
+      </div>
+      <div id="summary-email" className="summary-slack" hidden={share !== "email" || !analyzed}>
+        {meetingId != null && <EmailPanel meetingId={meetingId} rev={rev} onManage={() => onOpenSettings("email")} />}
       </div>
       <ProgressBar progress={progress} />
       <Status msg={status} />
       {meetingId == null ? (
-        <p className="muted">{"Choose a meeting above."}</p>
+        <p className="muted">{"Choose a meeting on the left."}</p>
       ) : meeting && meeting.id === meetingId ? (
         <>
           {!analyzed && (
             <p className="muted">
-              {"No meeting summary yet. If the meeting has a transcript, create one with the button above."}
+              {"No meeting summary yet. If the meeting has a transcript, create one with the button above (“End meeting and create notes” on the Live Meeting page makes it automatically)."}
             </p>
           )}
-          <MeetingView meeting={meeting} />
+          <SpeakerNames
+            meeting={meeting}
+            onRenamed={(m) => {
+              setMeeting(m);
+              setRenamedHint(Boolean(m.summary || m.decisions?.length || m.action_items?.length));
+              onUpdated();
+            }}
+          />
+          {renamedHint && (
+            <div className="regen-hint" role="status">
+              <span>
+                {"The new names were put into the summary word for word, so some sentences may read oddly. Write the summary again with the new names?"}
+              </span>
+              <span className="regen-hint-actions">
+                <button className="secondary" onClick={run} disabled={running}>
+                  <Icon name="refresh" />
+                  {"Regenerate"}
+                </button>
+                <button className="ghost" onClick={() => setRenamedHint(false)}>
+                  {"Keep as is"}
+                </button>
+              </span>
+            </div>
+          )}
+          <MeetingView meeting={meeting} headless />
         </>
       ) : null}
     </Section>

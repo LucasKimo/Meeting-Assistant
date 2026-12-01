@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import { BrandMark, Icon } from "./components/Icon";
+import { MeetingSidebar } from "./components/MeetingSidebar";
 import { NavMenu } from "./components/NavMenu";
 import { Status, fail, info, ok, type StatusMsg } from "./components/Status";
 import { AnalyzePage } from "./pages/AnalyzePage";
 import { ChatPage } from "./pages/ChatPage";
 import { ListPage } from "./pages/ListPage";
 import { SetupPage } from "./pages/SetupPage";
+import {
+  SETTINGS_SECTIONS,
+  SettingsPage,
+  SettingsSidebar,
+  isSettingsSection,
+  type SettingsSection,
+} from "./pages/SettingsPage";
 import { RecurringPage } from "./pages/RecurringPage";
-import { SpeakersPage } from "./pages/SpeakersPage";
 import { TranscriptPage } from "./pages/TranscriptPage";
 import type { Meeting, Series } from "./types";
 
@@ -18,32 +25,48 @@ import type { Meeting, Series } from "./types";
 const PAGES = [
   { id: "recurring", path: "/recurring" },
   { id: "setup", path: "/live" },
-  { id: "speakers", path: "/speakers" },
   { id: "transcript", path: "/upload" },
   { id: "analyze", path: "/summary" },
   { id: "list", path: "/meetings" },
+  { id: "settings", path: "/settings" },
 ] as const;
 type PageId = (typeof PAGES)[number]["id"];
 type Route = "home" | PageId;
 
-/** Pages that act on the selected meeting show the meeting picker. */
+/** Pages that act on the selected meeting show the meeting list in a left sidebar. */
 const USES_SELECTION: ReadonlySet<PageId> = new Set<PageId>(["setup", "analyze"]);
 
 const pathOf = (route: Route) => (route === "home" ? "/" : PAGES.find((p) => p.id === route)!.path);
 function routeFromPath(path: string): Route {
   const clean = path.replace(/\/+$/, "") || "/";
+  // Saved speakers moved into Settings; old links and bookmarks still land there.
+  if (clean === "/speakers") return "settings";
   return PAGES.find((p) => p.path === clean)?.id ?? "home";
 }
 
 export default function App() {
   const [route, setRoute] = useState<Route>(() => routeFromPath(window.location.pathname));
   const [meetings, setMeetings] = useState<Meeting[]>([]);
+  // Recurring meetings: their names head the folded groups in the meeting sidebar.
+  const [seriesList, setSeriesList] = useState<Series[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [status, setStatus] = useState<StatusMsg | null>(null);
   const [focusOnRoute, setFocusOnRoute] = useState(false);
   // Bumped when any page changes a meeting, so other pages re-read it from the backend.
   const [rev, setRev] = useState(0);
+  // Settings ▸ which part (left menu); kept in the URL hash so a reload stays on it.
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => {
+    if (window.location.pathname.replace(/\/+$/, "") === "/speakers") {
+      window.history.replaceState(null, "", "/settings#speakers");
+      return "speakers";
+    }
+    const h = window.location.hash.slice(1);
+    return isSettingsSection(h) ? h : "webhooks";
+  });
+  const pickSettings = useCallback((s: SettingsSection) => {
+    setSettingsSection(s);
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}#${s}`);
+  }, []);
   const onUpdated = useCallback(() => setRev((r) => r + 1), []);
   // "Start new session" on a recurring meeting: the live setup opens with it attached.
   const [sessionFor, setSessionFor] = useState<Series | null>(null);
@@ -56,34 +79,33 @@ export default function App() {
     setSessionFor(series);
     setDraftNew(true);
     setDraftKey((k) => k + 1);
-    setConfirmDelete(false);
   }, []);
 
   const labels: Record<Route, string> = {
     home: "Chat",
     recurring: "Recurring",
-    setup: "Live meeting",
-    speakers: "Speakers",
+    setup: "Live Meeting",
     transcript: "Upload",
     analyze: "Summary",
-    list: "Meetings",
+    list: "All Meetings",
+    settings: "Settings",
   };
   const titles: Record<PageId, string> = {
-    recurring: "Recurring meetings",
-    setup: "Live meeting",
-    speakers: "Speakers",
-    transcript: "New meeting from a recording",
-    analyze: "Meeting summary",
-    list: "All meetings",
+    recurring: "Recurring Meetings",
+    setup: "Live Meeting",
+    transcript: "New Meeting From Recording",
+    analyze: "Meeting Summary",
+    list: "All Meetings",
+    settings: "Settings",
   };
   const blurbs: Record<PageId, string> = {
     recurring:
       "A recurring meeting groups its sessions. After each session, tasks are compared with the ones it is already tracking.",
     setup: "Create a meeting, enroll voices, and transcribe live from the mic.",
-    speakers: "Register a person and their voice once, then pick them in any new meeting.",
     transcript: "Upload a recording; speakers are separated and saved as a new meeting.",
     analyze: "Pull the summary, decisions and action items out of the transcript.",
     list: "Every meeting so far, at a glance.",
+    settings: "Webhooks for posting meeting notes, your profile, saved speakers, the theme and the language results are written in.",
   };
 
   // ── Routing ──────────────────────────────────────────────────
@@ -109,7 +131,6 @@ export default function App() {
   // Title per page; after in-app navigation, move focus to the new page's heading.
   useEffect(() => {
     document.title = route === "home" ? "Meeting Recap" : `${labels[route]} — Meeting Recap`;
-    setConfirmDelete(false);
     if (focusOnRoute) {
       document.getElementById(`title-${route}`)?.focus({ preventScroll: true });
       setFocusOnRoute(false);
@@ -131,8 +152,12 @@ export default function App() {
   const refresh = useCallback(
     async (select?: number | null) => {
       try {
-        const list = await api.listMeetings();
+        const [list, series] = await Promise.all([
+          api.listMeetings(),
+          api.listSeries().catch(() => null), // names only; the list still works without them
+        ]);
         setMeetings(list);
+        if (series) setSeriesList(series);
         setSelectedId((cur) => {
           const want = select !== undefined ? select : cur;
           if (want != null && list.some((m) => m.id === want)) return want;
@@ -145,6 +170,11 @@ export default function App() {
     [],
   );
 
+  // A recurring meeting made or renamed on the Recurring page: pick up its name.
+  useEffect(() => {
+    if (rev > 0) api.listSeries().then(setSeriesList).catch(() => undefined);
+  }, [rev]);
+
   useEffect(() => {
     refresh();
     // Load once on start; switching the language should not refetch the list.
@@ -152,25 +182,25 @@ export default function App() {
   }, []);
 
   const drafting = route === "setup" && draftNew;
-  const selected = drafting ? null : (meetings.find((m) => m.id === selectedId) ?? null);
 
-  async function doDelete() {
-    if (!selected) return;
-    setConfirmDelete(false);
+  async function doDelete(m: Meeting) {
     try {
-      await api.deleteMeeting(selected.id);
-      setStatus(
-        ok(`Deleted meeting #${selected.id} ${selected.title}.`),
-      );
-      await refresh(null);
+      await api.deleteMeeting(m.id);
+      setStatus(ok(`Deleted “${m.title}”.`));
+      // Keep the current meeting unless it was the one deleted.
+      await refresh(m.id === selectedId ? null : undefined);
     } catch (err) {
       setStatus(fail(`Could not delete: ${errorMessage(err)}`));
     }
   }
 
   const isHome = route === "home";
-  // Header: Chat · Meeting ▾ (Recurring, Live meeting, Upload, Speakers) · Summary · Meetings
-  const MEETING_MENU: PageId[] = ["recurring", "setup", "transcript", "speakers"];
+  const withMeetingSidebar = !isHome && USES_SELECTION.has(route as PageId);
+  const withSidebar = withMeetingSidebar || route === "settings";
+  // Settings: the open part (Profile, Theme, ...) is the page heading instead of "Settings".
+  const settingsInfo = SETTINGS_SECTIONS.find((s) => s.id === settingsSection) ?? SETTINGS_SECTIONS[0];
+  // Header: Chat · Meetings ▾ (Live Meeting, Upload, All Meetings, Recurring, Speakers) · Summary · Settings
+  const MEETING_MENU: PageId[] = ["setup", "transcript", "list", "recurring"];
 
   return (
     <div className="app">
@@ -189,7 +219,7 @@ export default function App() {
               {labels.home}
             </a>
             <NavMenu
-              label={"Meeting"}
+              label={"Meetings"}
               items={MEETING_MENU.map((id) => ({
                 key: id,
                 label: labels[id],
@@ -197,7 +227,7 @@ export default function App() {
                 ...linkProps(id),
               }))}
             />
-            {(["analyze", "list"] as const).map((id) => (
+            {(["analyze", "settings"] as const).map((id) => (
               <a key={id} {...linkProps(id)} className="nav-link" aria-current={route === id ? "page" : undefined}>
                 {labels[id]}
               </a>
@@ -210,7 +240,7 @@ export default function App() {
               onClickCapture={() => startNewMeeting(null)}
             >
               <Icon name="mic" size={16} />
-              {"New one-off meeting"}
+              {"New Meeting"}
             </a>
           </div>
         </div>
@@ -224,6 +254,7 @@ export default function App() {
             meetings={meetings}
             onSelectMeeting={setSelectedId}
             onNavigate={(to) => go(to)}
+            rev={rev}
           />
           {status?.tone === "error" && (
             <div className="chat-status">
@@ -232,88 +263,50 @@ export default function App() {
           )}
         </section>
 
-        <div className="workspace" hidden={isHome}>
-          {!isHome && USES_SELECTION.has(route) && (
-            <div className="context-bar">
-              <label className="context-select">
-                <span className="eyebrow">{"Current meeting"}</span>
-                <select
-                  value={drafting ? "" : (selectedId ?? "")}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      setSelectedId(Number(e.target.value));
-                      setDraftNew(false);
-                    } else if (route === "setup") {
-                      startNewMeeting(sessionFor);
-                    }
-                    setConfirmDelete(false);
-                  }}
-                >
-                  {route === "setup" ? (
-                    <option value="">{"New meeting — not created yet"}</option>
-                  ) : (
-                    meetings.length === 0 && <option value="">{"(no meetings)"}</option>
-                  )}
-                  {meetings.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      #{m.id} · {m.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <div className="context-actions">
-                <button className="ghost" onClick={() => refresh()}>
-                  <Icon name="refresh" />
-                  {"Refresh"}
-                </button>
-                {confirmDelete ? (
-                  <>
-                    <button className="danger" onClick={doDelete}>
-                      <Icon name="trash" />
-                      {"Yes, delete"}
-                    </button>
-                    <button
-                      className="ghost"
-                      onClick={() => {
-                        setConfirmDelete(false);
-                        setStatus(info("Delete cancelled."));
-                      }}
-                    >
-                      {"Cancel"}
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    className="ghost danger-text"
-                    disabled={!selected}
-                    onClick={() => {
-                      setConfirmDelete(true);
-                      setStatus(
-                        info(
-                          "The transcript, voice enrollments, recordings and this meeting's chatbot history will be deleted for good.",
-                        ),
-                      );
-                    }}
-                  >
-                    <Icon name="trash" />
-                    {"Delete"}
-                  </button>
-                )}
-              </div>
-              <div className="context-status">
+        <div className={`workspace-layout ${withSidebar ? "with-sidebar" : ""}`} hidden={isHome}>
+          {route === "settings" && <SettingsSidebar section={settingsSection} onSelect={pickSettings} />}
+          {withMeetingSidebar && (
+            <MeetingSidebar
+              meetings={meetings}
+              series={seriesList}
+              selectedId={selectedId}
+              drafting={drafting}
+              onNew={route === "setup" ? () => startNewMeeting(sessionFor) : undefined}
+              onSelect={(id) => {
+                setSelectedId(id);
+                setDraftNew(false);
+                setStatus(null);
+              }}
+              onRefresh={() => refresh()}
+              onConfirmDelete={() =>
+                setStatus(
+                  info(
+                    "The transcript, voice enrollments, recordings and this meeting's chatbot history will be deleted for good.",
+                  ),
+                )
+              }
+              onCancelDelete={() => setStatus(info("Delete cancelled."))}
+              onDelete={doDelete}
+            />
+          )}
+        <div className="workspace">
+          {withSidebar ? (
+            status && (
+              <div className="workspace-status">
                 <Status msg={status} />
               </div>
-            </div>
+            )
+          ) : (
+            !isHome && status?.tone === "error" && <Status msg={status} />
           )}
-          {!isHome && !USES_SELECTION.has(route) && status?.tone === "error" && <Status msg={status} />}
 
           {PAGES.map(({ id }) => (
             <div key={id} className="panel" hidden={route !== id}>
               <div className="section-head">
                 <h1 id={`title-${id}`} className="section-title" tabIndex={-1}>
-                  {titles[id]}
+                  {id === "settings" ? settingsInfo.label : titles[id]}
                 </h1>
-                <p className="section-blurb">{blurbs[id]}</p>
+                <p className="section-blurb">{id === "settings" ? settingsInfo.desc : blurbs[id]}</p>
               </div>
               {id === "setup" && (
                 <SetupPage
@@ -328,6 +321,15 @@ export default function App() {
                   sessionFor={sessionFor}
                   onSessionForChange={setSessionFor}
                   draftKey={draftKey}
+                  onOpenSummary={async (meetingId) => {
+                    setDraftNew(false);
+                    await refresh(meetingId);
+                    go("analyze");
+                  }}
+                  onManageSpeakers={() => {
+                    go("settings");
+                    pickSettings("speakers");
+                  }}
                 />
               )}
               {id === "recurring" && (
@@ -344,7 +346,6 @@ export default function App() {
                   }}
                 />
               )}
-              {id === "speakers" && <SpeakersPage rev={rev} onUpdated={onUpdated} />}
               {id === "transcript" && (
                 <TranscriptPage
                   onCreated={async (m) => {
@@ -353,10 +354,20 @@ export default function App() {
                   }}
                 />
               )}
-              {id === "analyze" && <AnalyzePage meetingId={selectedId} rev={rev} onUpdated={onUpdated} />}
+              {id === "analyze" && (
+                <AnalyzePage meetingId={selectedId} rev={rev} onUpdated={onUpdated} onOpenSettings={(section) => {
+                    go("settings");
+                    pickSettings(section);
+                  }}
+                />
+              )}
               {id === "list" && <ListPage meetings={meetings} rev={rev} />}
+              {id === "settings" && (
+                <SettingsPage section={settingsSection} rev={rev} onUpdated={onUpdated} onSelect={pickSettings} />
+              )}
             </div>
           ))}
+        </div>
         </div>
       </main>
     </div>

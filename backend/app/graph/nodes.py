@@ -72,16 +72,46 @@ def summarize_node(state: MeetingState) -> dict[str, Any]:
     data = _llm_json(
         tr(
             f"회의 제목: {title}\n회의록:\n{text}\n\n"
-            'JSON으로만 답하세요: {"summary": "..."}',
+            'JSON으로만 답하세요: {"headline": "...", "summary": "..."}\n' + HEADLINE_RULE_KO,
             f"Meeting title: {title}\nTranscript:\n{text}\n\n"
-            'Reply with JSON only: {"summary": "..."}',
+            'Reply with JSON only: {"headline": "...", "summary": "..."}\n' + HEADLINE_RULE_EN,
         )
         + "\n" + _language_rule()
     )
     summary = str(data.get("summary") or "").strip()
     if not summary:
         raise RuntimeError(tr("LLM 응답에 summary가 없습니다.", "The LLM answer has no summary."))
-    return {"summary": summary, "errors": []}
+    return {"summary": summary, "headline": clean_headline(data.get("headline")), "errors": []}
+
+
+HEADLINE_RULE_KO = (
+    "headline은 회의 전체에서 가장 중요한 결과를 담은 짧은 한 문장입니다(40자 안팎, 최대 80자). "
+    "요약의 첫 문장을 그대로 옮기지 말고 새로 쓰세요."
+)
+HEADLINE_RULE_EN = (
+    "headline is one short sentence with the most important outcome of the whole meeting "
+    "(about 12 words, at most 20). Do not copy the summary's first sentence; write it fresh."
+)
+
+
+def clean_headline(value: Any) -> str:
+    """모델이 준 한 줄 요약을 한 줄로 정리합니다. 너무 길면 버립니다(화면에서 자르지 않도록)."""
+    text = " ".join(str(value or "").split()).strip(" \"'")
+    return text if 0 < len(text) <= 200 else ""
+
+
+def make_headline(title: str, summary: str) -> str:
+    """이미 있는 요약에서 한 줄 요약만 만듭니다(한 줄 요약이 없던 예전 회의용)."""
+    data = _llm_json(
+        tr(
+            f"회의 제목: {title}\n회의 요약:\n{summary}\n\n"
+            'JSON으로만 답하세요: {"headline": "..."}\n' + HEADLINE_RULE_KO,
+            f"Meeting title: {title}\nMeeting summary:\n{summary}\n\n"
+            'Reply with JSON only: {"headline": "..."}\n' + HEADLINE_RULE_EN,
+        )
+        + "\n" + _language_rule()
+    )
+    return clean_headline(data.get("headline"))
 
 
 def decisions_node(state: MeetingState) -> dict[str, Any]:

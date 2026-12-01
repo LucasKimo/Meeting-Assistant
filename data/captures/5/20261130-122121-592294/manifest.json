@@ -1,0 +1,274 @@
+{
+ "capture_id": "20261130-122121-592294",
+ "meeting_id": 5,
+ "source": "device",
+ "device": {
+  "index": 17,
+  "name": "Headphone (Realtek(R) Audio)",
+  "rate": 48000,
+  "channels": 2
+ },
+ "mic": null,
+ "started_at": "2026-11-30 11:21:21",
+ "started_epoch": 1796005282.9365613,
+ "sample_rate": 16000,
+ "audio": "device.wav",
+ "state": "stopped",
+ "seconds": 154.22,
+ "segments": [
+  {
+   "idx": 1,
+   "file": "segments/0001.wav",
+   "start_sec": 3.8,
+   "end_sec": 17.3,
+   "live": {
+    "status": "ok",
+    "seq": 1,
+    "speaker": "Speaker 1",
+    "score": -1.0,
+    "text": "chairman okay thank you the first item is approval of the agenda and i would like to move the health insurance new presentation to a a and the budget"
+   }
+  },
+  {
+   "idx": 2,
+   "file": "segments/0002.wav",
+   "start_sec": 17.3,
+   "end_sec": 30.4,
+   "live": {
+    "status": "ok",
+    "seq": 2,
+    "speaker": "Speaker 1",
+    "score": 0.858,
+    "text": "budget update to 8B so that we can spend more time on the budget update, hopefully, than the insurance. So I would propose that amendment to the agenda. Are there any other changes from staff"
+   }
+  },
+  {
+   "idx": 3,
+   "file": "segments/0003.wav",
+   "start_sec": 31.0,
+   "end_sec": 32.4,
+   "live": {
+    "status": "ok",
+    "seq": 3,
+    "speaker": "Speaker 1",
+    "score": 0.529,
+    "text": "Ms. McCoy"
+   }
+  },
+  {
+   "idx": 4,
+   "file": "segments/0004.wav",
+   "start_sec": 33.1,
+   "end_sec": 35.1,
+   "live": {
+    "status": "ok",
+    "seq": 4,
+    "speaker": "Speaker 2",
+    "score": 0.107,
+    "text": "No changes, Mr. Chair"
+   }
+  },
+  {
+   "idx": 5,
+   "file": "segments/0005.wav",
+   "start_sec": 35.3,
+   "end_sec": 50.2,
+   "live": {
+    "status": "ok",
+    "seq": 5,
+    "speaker": "Speaker 1",
+    "score": 0.586,
+    "text": "Okay, can I have a motion with that amendment as proposed? Move to approve as amended. Councilor Baita, you're now host of the meeting, okay? Okay, thank you. I'll second the motion, Mr. Chair"
+   }
+  },
+  {
+   "idx": 6,
+   "file": "segments/0006.wav",
+   "start_sec": 50.8,
+   "end_sec": 64.6,
+   "live": {
+    "status": "ok",
+    "seq": 6,
+    "speaker": "Speaker 1",
+    "score": 0.791,
+    "text": "Okay, we have a motion by Councilwoman Villarreal and a second by Councilwoman Meryl Worth. All those in favor say aye. Or do we need to do a roll call? Yes, sir. We have to do a roll call vote. Okay"
+   }
+  },
+  {
+   "idx": 7,
+   "file": "segments/0007.wav",
+   "start_sec": 64.6,
+   "end_sec": 71.7,
+   "live": {
+    "status": "ok",
+    "seq": 7,
+    "speaker": "Speaker 3",
+    "score": 0.243,
+    "text": "I'm sorry. Councilor Romano-Beta? Yes. Councilor Cigny-Lundell"
+   }
+  },
+  {
+   "idx": 8,
+   "file": "segments/0008.wav",
+   "start_sec": 71.7,
+   "end_sec": 84.0,
+   "live": {
+    "status": "ok",
+    "seq": 8,
+    "speaker": "Speaker 3",
+    "score": 0.764,
+    "text": "Yes, Councilor Carol Meriwara. Yes, Councilor Renee Villarreal. Yes, Councilor Jamie Cassette Sanchez. Yes, motion passes"
+   }
+  },
+  {
+   "idx": 9,
+   "file": "segments/0009.wav",
+   "start_sec": 84.1,
+   "end_sec": 94.3,
+   "live": {
+    "status": "ok",
+    "seq": 9,
+    "speaker": "Speaker 1",
+    "score": 0.85,
+    "text": "Okay, our next item then is approval of the consent agenda. Are there any items that we're going to pull from consent to be discussed"
+   }
+  },
+  {
+   "idx": 10,
+   "file": "segments/0010.wav",
+   "start_sec": 95.7,
+   "end_sec": 99.3,
+   "live": {
+    "status": "ok",
+    "seq": 10,
+    "speaker": "Speaker 1",
+    "score": 0.727,
+    "text": "Is there a motion to approve the consent agenda"
+   }
+  },
+  {
+   "idx": 11,
+   "file": "segments/0011.wav",
+   "start_sec": 99.5,
+   "end_sec": 113.5,
+   "live": {
+    "status": "ok",
+    "seq": 11,
+    "speaker": "Speaker 1",
+    "score": 0.787,
+    "text": "Second. Okay, we have a motion by Councilwoman Lindell and a second by Councilwoman Villarreal. Can I have a roll call, please? Yes, sir, Councillor Romano-Beta. Yes. Councillor Signy-Lindell"
+   }
+  },
+  {
+   "idx": 12,
+   "file": "segments/0012.wav",
+   "start_sec": 115.0,
+   "end_sec": 119.7,
+   "live": {
+    "status": "ok",
+    "seq": 12,
+    "speaker": "Speaker 3",
+    "score": 0.713,
+    "text": "Yeah. Councillor Romero-Werth, Carol Romero-Werth. Yes"
+   }
+  },
+  {
+   "idx": 13,
+   "file": "segments/0013.wav",
+   "start_sec": 119.7,
+   "end_sec": 124.5,
+   "live": {
+    "status": "ok",
+    "seq": 13,
+    "speaker": "Speaker 3",
+    "score": 0.849,
+    "text": "Councillor René Villarreal. Yes. Councillor Jamie Cassette Sanchez"
+   }
+  },
+  {
+   "idx": 14,
+   "file": "segments/0014.wav",
+   "start_sec": 124.5,
+   "end_sec": 127.0,
+   "live": {
+    "status": "ok",
+    "seq": 14,
+    "speaker": "Speaker 3",
+    "score": 0.652,
+    "text": "Yes. Motion passes"
+   }
+  },
+  {
+   "idx": 15,
+   "file": "segments/0015.wav",
+   "start_sec": 127.1,
+   "end_sec": 141.4,
+   "live": {
+    "status": "ok",
+    "seq": 15,
+    "speaker": "Speaker 1",
+    "score": 0.875,
+    "text": "Okay that moves us to approval of the minutes the regular finance committee minutes of March 30th 2020 are there any changes from staff? No changes from staff Mr. Chair. Okay are there any"
+   }
+  },
+  {
+   "idx": 16,
+   "file": "segments/0016.wav",
+   "start_sec": 141.4,
+   "end_sec": 143.5,
+   "live": {
+    "status": "ok",
+    "seq": 16,
+    "speaker": "Speaker 1",
+    "score": 0.651,
+    "text": "changes from the committee"
+   }
+  },
+  {
+   "idx": 17,
+   "file": "segments/0017.wav",
+   "start_sec": 144.8,
+   "end_sec": 146.4,
+   "live": {
+    "status": "ok",
+    "seq": 17,
+    "speaker": "Speaker 1",
+    "score": 0.725,
+    "text": "Is there a motion"
+   }
+  },
+  {
+   "idx": 18,
+   "file": "segments/0018.wav",
+   "start_sec": 147.2,
+   "end_sec": 148.8,
+   "live": {
+    "status": "ok",
+    "seq": 18,
+    "speaker": "Speaker 4",
+    "score": 0.226,
+    "text": "Move to a press"
+   }
+  },
+  {
+   "idx": 19,
+   "file": "segments/0019.wav",
+   "start_sec": 148.8,
+   "end_sec": 154.1,
+   "live": {
+    "status": "ok",
+    "seq": 19,
+    "speaker": "Speaker 1",
+    "score": 0.809,
+    "text": "Second. Okay, we have a motion and a second. Can I have a roll call, please"
+   }
+  }
+ ],
+ "finish": {
+  "job_id": "72aee5c794bb4908ad9972b348d95adf",
+  "status": "done"
+ },
+ "stopped_at": "2026-11-30 11:23:59",
+ "error": null,
+ "disconnected_at": null
+}

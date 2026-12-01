@@ -2,8 +2,8 @@ import type { MeetingRef } from "./slackCommand";
 import type { SlackChannel } from "./types";
 
 // Turns a plain sentence that asks to post to Slack into the matching slash command, e.g.
-//   send meeting "Test" result to #미팅 channel   ->  /result Test to 미팅
-//   Test 회의 결과 미팅 채널에 보내줘            ->  /result Test to 미팅
+//   send meeting "Test" result to #미팅 channel   ->  /slack Test to 미팅
+//   Test 회의 결과 미팅 채널에 보내줘            ->  /slack Test to 미팅
 //   개발 채널에 '배포 끝났어요' 보내줘           ->  /message #개발 배포 끝났어요
 //   send hello everyone to all channels          ->  /message #미팅 #개발 hello everyone
 // It never sends anything itself; the chat runs the returned command right away (no confirm step).
@@ -104,7 +104,7 @@ export function suggestSlash(input: string, channels: SlackChannel[], meetings: 
 
   if (wantsResult && !(quoted && !quotedMeeting)) {
     const title = meeting ? (/\sto\s/i.test(` ${meeting.title} `) ? `#${meeting.id}` : meeting.title) : "";
-    return ["/result", title, to ? `to ${to}` : ""].filter(Boolean).join(" ");
+    return ["/slack", title, to ? `to ${to}` : ""].filter(Boolean).join(" ");
   }
 
   const body = quoted && !quotedMeeting ? quoted[1].trim() : leftover(text, named);

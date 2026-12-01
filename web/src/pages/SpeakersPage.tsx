@@ -53,7 +53,7 @@ export function SpeakersPage({ rev, onUpdated }: Props) {
   return (
     <>
       <RegisterSpeaker onSaved={onUpdated} />
-      <Section label={"Saved"} title={"Saved speakers"}>
+      <Section title={"Saved Speakers"}>
         {speakers.length === 0 ? (
           <p className="muted">{"No saved speakers yet."}</p>
         ) : (
@@ -123,7 +123,7 @@ function RegisterSpeaker({ onSaved }: { onSaved: () => void }) {
   }
 
   return (
-    <Section label={"Register"} title={"Register a speaker"}>
+    <Section title={"Register Speaker"}>
       <form onSubmit={save} className="stack">
         <label>
           {"Name"}

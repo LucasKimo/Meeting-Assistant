@@ -8,6 +8,9 @@ POST /transcribe
   파일 → 16kHz 모노 → pyannote 화자분리 → 구간마다 Qwen3 전사.
 text_hint가 있으면 모델을 부르지 않고, 붙여 넣은 회의록 텍스트를 발화로 파싱합니다.
 GPU나 HF 토큰이 없을 때의 실습 경로입니다.
+
+POST /jobs/diarize
+  파일 → pyannote 화자 구간만(글자 없음). 장치 녹음 회의 종료 때 화자 번호를 바로잡는 데 씁니다.
 """
 
 from __future__ import annotations
@@ -198,6 +201,29 @@ async def start_transcribe_job(file: Optional[UploadFile] = File(None)):
     """POST /transcribe와 같은 일을 백그라운드에서 하고, 진행률은 GET /jobs/{id}로 알려 줍니다."""
     dest = await _save_upload(file)
     job = JOBS.start("transcribe", _transcribe_job, dest)
+    return {"job_id": job.id}
+
+
+def _diarize_job(job, dest: Path) -> dict:
+    """화자분리만 합니다(글자 없음). 장치 녹음 회의를 끝낼 때 원본 device.wav의 화자 번호를 바로잡는 용도."""
+    try:
+        job.report(1, tr("화자분리 모델 준비 중…", "Preparing the diarization model…"))
+        wav = asr_pipeline.load_audio_16k(str(dest))
+        model_hub.get_diarizer()
+        segments = asr_pipeline.diarize_segments(
+            wav, on_fraction=lambda f: job.report(5 + 93 * f, tr("화자를 나누는 중…", "Splitting speakers…"))
+        )
+        return {"segments": segments, "seconds": round(wav.size / 16000.0, 2)}
+    finally:
+        model_hub.release_if_idle()
+        dest.unlink(missing_ok=True)
+
+
+@app.post("/jobs/diarize")
+async def start_diarize_job(file: Optional[UploadFile] = File(None)):
+    """오디오 파일 → pyannote 화자 구간 [{speaker, start, end}]. 진행률은 GET /jobs/{id}."""
+    dest = await _save_upload(file)
+    job = JOBS.start("diarize", _diarize_job, dest)
     return {"job_id": job.id}
 
 

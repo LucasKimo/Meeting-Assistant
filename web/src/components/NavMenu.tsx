@@ -11,6 +11,8 @@ export interface NavMenuItem {
 
 /**
  * A header tab that opens a short list of links (disclosure pattern: a button + a list).
+ * With a mouse it also opens on hover and closes shortly after the pointer leaves (the short delay
+ * lets the pointer cross the gap to the list). Touch and keyboard use the button as before.
  * Closes on outside click, Escape (focus returns to the button), focus leaving, or picking a link.
  */
 export function NavMenu({ label, items }: { label: string; items: NavMenuItem[] }) {
@@ -19,6 +21,16 @@ export function NavMenu({ label, items }: { label: string; items: NavMenuItem[] 
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const listId = useId();
   const active = items.some((i) => i.current);
+  // Opened by hovering: leaving with the mouse closes it again.
+  const hoverOpened = useRef(false);
+  const closeTimer = useRef<number | null>(null);
+
+  function cancelClose() {
+    if (closeTimer.current != null) window.clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+  }
+
+  useEffect(() => cancelClose, []);
 
   useEffect(() => {
     if (!open) return;
@@ -43,6 +55,22 @@ export function NavMenu({ label, items }: { label: string; items: NavMenuItem[] 
     <div
       className="nav-menu"
       ref={rootRef}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== "mouse") return;
+        cancelClose();
+        if (!open) {
+          hoverOpened.current = true;
+          setOpen(true);
+        }
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType !== "mouse" || !hoverOpened.current) return;
+        cancelClose();
+        closeTimer.current = window.setTimeout(() => {
+          hoverOpened.current = false;
+          setOpen(false);
+        }, 200);
+      }}
       onBlur={(e) => {
         if (!rootRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
       }}
@@ -53,12 +81,19 @@ export function NavMenu({ label, items }: { label: string; items: NavMenuItem[] 
         className={`nav-link nav-menu-button ${active ? "active" : ""}`}
         aria-expanded={open}
         aria-controls={listId}
-        onClick={() => setOpen((o) => !o)}
+        onClick={(e) => {
+          // Always a toggle: a click on Meetings closes the list even when hovering opened it.
+          // It stays closed while the pointer is still here; it reopens on the next hover.
+          // Opened again by a mouse click (detail > 0; keyboard is 0), it closes on leaving like a hover.
+          cancelClose();
+          hoverOpened.current = !open && e.detail > 0;
+          setOpen(!open);
+        }}
       >
         {label}
-        <Icon name="chevron" size={14} className="nav-menu-chevron" />
+        <Icon name="chevron" size={12} className="nav-menu-chevron" />
       </button>
-      <ul id={listId} className="nav-menu-list" hidden={!open}>
+      <ul id={listId} className={`nav-menu-list ${open ? "open" : ""}`}>
         {items.map((item) => (
           <li key={item.key}>
             <a
@@ -66,6 +101,8 @@ export function NavMenu({ label, items }: { label: string; items: NavMenuItem[] 
               className="nav-menu-item"
               aria-current={item.current ? "page" : undefined}
               onClick={(e) => {
+                cancelClose();
+                hoverOpened.current = false;
                 setOpen(false);
                 item.onClick(e);
               }}

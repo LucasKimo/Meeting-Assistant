@@ -107,6 +107,19 @@ SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "").strip()
 #   로그인이 없으므로 인터넷에 공개할 때는 false로 두세요(보내기·목록 조회는 계속 됩니다).
 SLACK_WEB_CHANNELS = _bool("SLACK_WEB_CHANNELS", True)
 
+# ── 이메일 (backend/app/email_export.py 머리 주석 참고) ─────────
+# SMTP 메일 서버. SMTP_HOST와 보내는 주소(SMTP_FROM 또는 SMTP_USER)가 있어야 보낼 수 있습니다.
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = _int("SMTP_PORT", 587)
+# starttls(587) | ssl(465) | none
+SMTP_SECURITY = (os.getenv("SMTP_SECURITY", "starttls").strip().lower() or "starttls")
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM = os.getenv("SMTP_FROM", "").strip()
+# EMAIL_WEB_RECIPIENTS: 웹 화면에서 받는 사람을 등록·삭제할 수 있게 할지(인터넷 공개 시 false).
+EMAIL_WEB_RECIPIENTS = _bool("EMAIL_WEB_RECIPIENTS", True)
+EMAIL_MAX_RECIPIENTS = _int("EMAIL_MAX_RECIPIENTS", 20)
+
 # ── 실시간 회의: 목소리 지문 + Whisper ─────────────────────────
 # 파일 업로드용 pyannote/Qwen3와 별도입니다.
 # SPEAKER_EMBEDDING_MODEL이 목소리를 벡터로 만들고, 코사인 유사도가
@@ -118,5 +131,38 @@ SPEAKER_EMBEDDING_MODEL = os.getenv(
     "SPEAKER_EMBEDDING_MODEL", "hbredin/wespeaker-voxceleb-resnet34-LM"
 )
 SPEAKER_MATCH_THRESHOLD = _float("SPEAKER_MATCH_THRESHOLD", 0.5)
+# 자동 화자(Speaker 1, 2…): 등록 목소리와 안 맞는 발화를 지문끼리 묶어 번호를 붙입니다.
+# AUTO_SPEAKER_THRESHOLD 이상이면 같은 사람, AUTO_SPEAKER_MIN_SEC보다 짧은 발화는 새 번호를 만들지 않고
+# AUTO_SPEAKER_WEAK_THRESHOLD 이상인 가장 가까운 번호에 붙습니다(아니면 미확인).
+AUTO_SPEAKERS = _bool("AUTO_SPEAKERS", True)
+AUTO_SPEAKER_THRESHOLD = _float("AUTO_SPEAKER_THRESHOLD", 0.5)
+AUTO_SPEAKER_WEAK_THRESHOLD = _float("AUTO_SPEAKER_WEAK_THRESHOLD", 0.3)
+AUTO_SPEAKER_MIN_SEC = _float("AUTO_SPEAKER_MIN_SEC", 1.5)
+# 장치 녹음 회의를 끝낼 때 원본(device.wav)을 pyannote로 다시 나눠 화자 번호를 바로잡을지.
+FINAL_DIARIZE = _bool("FINAL_DIARIZE", True)
 VOICE_DIR = Path(os.getenv("VOICE_DIR", str(ROOT_DIR / "data" / "voices")))  # 목소리 등록·실시간 발화 음성
 VOICE_DIR.mkdir(parents=True, exist_ok=True)
+
+# ── 장치 재생음 녹음 (Windows WASAPI loopback) ─────────────────
+# 같은 PC에서 재생되는 소리(Firefox 강의, Zoom·Teams 등)를 백엔드가 직접 녹음합니다.
+# Windows + PyAudioWPatch에서만 동작하고, /api/v1/capture/* 는 로컬 앱의 요청만 받습니다.
+SYSTEM_AUDIO_CAPTURE = _bool("SYSTEM_AUDIO_CAPTURE", True)
+# 원본 녹음(device.wav)과 발화 조각(segments/)을 두는 곳. 회의별 폴더가 생깁니다.
+CAPTURE_DIR = Path(os.getenv("CAPTURE_DIR", str(ROOT_DIR / "data" / "captures")))
+# 녹음 제어 API를 부를 수 있는 웹 화면 주소(Origin). 쉼표로 구분합니다.
+CAPTURE_ALLOWED_ORIGINS = [
+    o.strip().rstrip("/")
+    for o in os.getenv(
+        "CAPTURE_ALLOWED_ORIGINS",
+        "http://localhost:5180,http://127.0.0.1:5180,http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if o.strip()
+]
+# 테스트 전용. CAPTURE_FAKE_DEVICE=<wav 경로>면 실제 장치 대신 그 파일을 실시간 속도로 흘립니다.
+# CAPTURE_TEST_FAIL_LIVE=1,3 이면 그 번호의 조각에서 실시간(Whisper) 전사를 일부러 실패시킵니다.
+CAPTURE_FAKE_DEVICE = os.getenv("CAPTURE_FAKE_DEVICE", "").strip()
+# 테스트 전용. CAPTURE_FAKE_MIC=<wav 경로>면 '마이크도 함께' 목록에 가짜 마이크가 생기고 그 파일을 흘립니다.
+CAPTURE_FAKE_MIC = os.getenv("CAPTURE_FAKE_MIC", "").strip()
+CAPTURE_TEST_FAIL_LIVE = {
+    int(x) for x in os.getenv("CAPTURE_TEST_FAIL_LIVE", "").split(",") if x.strip().isdigit()
+}

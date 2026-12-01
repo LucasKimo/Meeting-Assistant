@@ -37,7 +37,7 @@ export function RecurringPage({ rev, onUpdated, onStartSession, onOpenSession }:
 
   return (
     <>
-      <Section label={"Recurring"} title={"Recurring meetings"}>
+      <Section label={"Recurring"} title={"Recurring Meetings"}>
         {list.length === 0 ? (
           <p className="muted">{"No recurring meetings yet. Create one below, e.g. “Weekly dev meeting”."}</p>
         ) : (
@@ -224,7 +224,7 @@ function SeriesView({
         <Status msg={status} />
       </Section>
 
-      <Section label={"Open"} title={"Tasks still open"}>
+      <Section label={"Open"} title={"Tasks Still Open"}>
         {detail.open_tasks.length === 0 ? (
           <p className="muted">
             {detail.sessions.length === 0
@@ -256,7 +256,7 @@ function SeriesView({
         )}
       </Section>
 
-      <Section label={"Sessions"} title={"Past sessions"}>
+      <Section label={"Sessions"} title={"Past Sessions"}>
         {detail.sessions.length === 0 ? (
           <p className="muted">{"No sessions yet. Start the first one above."}</p>
         ) : (

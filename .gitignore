@@ -24,3 +24,7 @@ Thumbs.db
 .qwen-asr-libs/
 # Voice enrollment and live utterance recordings (personal voice data)
 data/voices/
+
+# Local / development-only notes (not part of the project docs)
+STATUS.md
+*.local.md

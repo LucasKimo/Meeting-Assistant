@@ -62,7 +62,7 @@ function MeetingRow({ m, label }: { m: Meeting; label?: string }) {
         <Icon name="chevron" className="chevron" />
         <span className="row-main">
           <span className="row-title">
-            <span className="muted">{label ?? `#${m.id}`}</span> {m.title}
+            {label && <span className="muted">{label}</span>} {m.title}
           </span>
           <span className="row-short">{shortExplanation(m)}</span>
         </span>
@@ -100,7 +100,7 @@ function SeriesRow({ name, sessions }: { name: string; sessions: Meeting[] }) {
       <ul className="meeting-list session-list">
         {sessions.map((m) => (
           <li key={m.id}>
-            <MeetingRow m={m} label={m.series ? `Session ${m.series.session_no}` : `#${m.id}`} />
+            <MeetingRow m={m} label={m.series ? `Session ${m.series.session_no}` : undefined} />
           </li>
         ))}
       </ul>
@@ -131,7 +131,7 @@ export function ListPage({ meetings, rev }: { meetings: Meeting[]; rev: number }
   const oneOff = rows.filter((r) => r.kind === "meeting").length;
   const series = rows.length - oneOff;
   const heading =
-    meetings.length === 1 ? "1 meeting" : `${meetings.length} meetings`;
+    meetings.length === 1 ? "1 Meeting" : `${meetings.length} Meetings`;
 
   return (
     <Section

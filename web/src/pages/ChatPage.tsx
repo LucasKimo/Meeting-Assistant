@@ -6,7 +6,7 @@ import { Markdown } from "../components/Markdown";
 import { SlackPanel, channelLabel } from "../components/SlackPanel";
 import { suggestSlash } from "../naturalCommand";
 import { COMMANDS, parseSlash, type MeetingRef } from "../slackCommand";
-import type { ChatMessage, ChatSession, ChatSource, SlackChannel } from "../types";
+import type { ChatMessage, ChatSession, ChatSource, Meeting, SlackChannel } from "../types";
 
 // The home page: past conversations on the left, one question box over the saved meetings.
 // Empty: a centered heading, the composer and a row of suggestions.
@@ -31,7 +31,7 @@ const newSessionId = () => `web-${Date.now().toString(36)}-${Math.random().toStr
 const sourceLine = (sources: ChatSource[] | undefined) =>
   (sources ?? [])
     .slice(0, 3)
-    .map((s) => `#${s.meeting_id} ${s.title}`)
+    .map((s) => s.title)
     .join(", ") || undefined;
 
 /** Stored message -> what the chat shows. */
@@ -42,7 +42,7 @@ const fromStored = (m: ChatMessage): Message =>
       ? { role: "assistant", content: m.content, markdown: true, sources: sourceLine(m.sources) }
       : { role: "assistant", content: m.content };
 
-export type ChatLink = "setup" | "transcript" | "list";
+export type ChatLink = "setup" | "transcript" | "list" | "settings";
 
 interface Props {
   /** The app's selected meeting: the default for /result and for "this meeting only". */
@@ -51,9 +51,11 @@ interface Props {
   meetings: MeetingRef[];
   onSelectMeeting: (id: number) => void;
   onNavigate: (to: ChatLink) => void;
+  /** Bumps when anything changes elsewhere (e.g. channels in Settings). */
+  rev: number;
 }
 
-export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: Props) {
+export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate, rev }: Props) {
   const [sessionId, setSessionId] = useState(newSessionId);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
@@ -125,6 +127,7 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: P
     setLoadingChat(true);
     try {
       const stored = await api.getChat(id);
+      jumpRef.current = true; // show the end of the opened chat at once, no scrolling animation
       setMessages(stored.map(fromStored));
     } catch (err) {
       setMessages([{ role: "assistant", content: `Could not open this conversation: ${errorMessage(err)}` }]);
@@ -144,17 +147,48 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: P
   }
 
   // ── Chat ─────────────────────────────────────────────────────
-  useEffect(() => {
-    if (started) endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  // New messages glide into view; an opened conversation starts at its end right away. Layout
+  // effect, so the jump lands before the first paint (no flash of the top of the chat).
+  const jumpRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!started) return;
+    const jump = jumpRef.current;
+    jumpRef.current = false;
+    endRef.current?.scrollIntoView({ behavior: jump ? "instant" : "smooth", block: "end" });
   }, [messages, pending, started]);
 
-  // Grow the textarea with its text, up to a limit.
-  useLayoutEffect(() => {
+  // Grow the textarea with its text, up to a limit. Pages stay mounted but hidden, so this can
+  // run while the chat is not laid out (scrollHeight 0); then leave the height to `rows` and
+  // measure again once the textarea gets a size (the observer below).
+  const fitInput = useCallback(() => {
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
+    if (el.scrollHeight === 0) {
+      el.style.height = "";
+      return;
+    }
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`;
-  }, [input]);
+  }, []);
+
+  useLayoutEffect(fitInput, [input, started, fitInput]);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      // Only width changes (hidden → shown, window resize) need a new measurement;
+      // reacting to our own height change would loop.
+      if (el.clientWidth !== width) {
+        width = el.clientWidth;
+        fitInput();
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+    // The composer is rendered in a different place once the chat starts (a new textarea).
+  }, [fitInput, started]);
 
   const push = (...m: Message[]) => setMessages((prev) => [...prev, ...m]);
 
@@ -169,7 +203,7 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: P
       "Slack commands (type them in the chat box):",
       ...COMMANDS.map((c) => `• ${c.usage}\n   ${c.description}`),
       "",
-      "e.g. /message Hello all · /message #dev Starting 10 min late · /result · /result Test to dev · /result to all",
+      "e.g. /result · /result Test · /slack · /slack Test to dev · /slack to all · /message #dev Starting 10 min late",
       "Anything not starting with “/” is a chatbot question.",
     ].join("\n");
 
@@ -179,11 +213,11 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: P
    */
   async function slackReply(targets: SlackChannel[], text: string | null, forMeeting: number | null): Promise<string> {
     if (text === null && forMeeting == null) {
-      return "No meeting to send. Pick one below the box or write /result <meeting title>.";
+      return "No meeting to send. Pick one below the box or write /slack <meeting title>.";
     }
     if (targets.length === 0) {
       return slackChannels.length === 0
-        ? "There is no Slack channel yet. Open + and register a webhook under “Manage channels”."
+        ? "There is no Slack channel yet. Add one on the Settings page."
         : "No channel is checked. Check channels under + or add “to <channel>”.";
     }
     const results = await Promise.allSettled(
@@ -213,8 +247,8 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: P
   async function sendSelectedMeeting() {
     const sid = sessionId;
     setPending(true);
-    push({ role: "user", content: "/result" });
-    persist(sid, "user", "/result");
+    push({ role: "user", content: "/slack" });
+    persist(sid, "user", "/slack");
     reply(sid, await slackReply(slackSelected, null, meetingId));
     setPending(false);
     loadSessions();
@@ -228,10 +262,42 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: P
     else if (command.kind === "error") reply(sid, command.message);
     else if (command.kind === "message") {
       reply(sid, await slackReply(command.channels ?? slackSelected, command.text, null));
+    } else if (command.kind === "result") {
+      reply(sid, await summaryReply(command.meetingId ?? meetingId));
     } else {
       reply(sid, await slackReply(command.channels ?? slackSelected, null, command.meetingId ?? meetingId));
     }
     return true;
+  }
+
+  /** /result: the meeting's summary, decisions and action items, as the Summary page shows them. */
+  async function summaryReply(id: number | null): Promise<string> {
+    if (id == null) return "No meeting chosen. Pick one below the box or write /result <meeting title>.";
+    let m: Meeting;
+    try {
+      m = await api.getMeeting(id);
+    } catch (err) {
+      return `Could not load the meeting: ${errorMessage(err)}`;
+    }
+    const head = m.title;
+    const decisions = (m.decisions ?? []).filter((d) => String(d).trim());
+    const actions = (m.action_items ?? []).filter((a) => a && String(a.task ?? "").trim());
+    if (!m.summary?.trim() && decisions.length === 0 && actions.length === 0) {
+      return `${head}\n\nThis meeting has no summary yet. Create it on the Summary page (or end the live meeting), then try /result again.`;
+    }
+    const lines = [head];
+    if (m.participants?.length) lines.push(`Participants: ${m.participants.join(", ")}`);
+    if (m.summary?.trim()) lines.push("", "Summary", m.summary.trim());
+    if (decisions.length) lines.push("", "Decisions", ...decisions.map((d) => `• ${d}`));
+    if (actions.length) {
+      lines.push(
+        "",
+        "Action items",
+        ...actions.map((a) => `• ${a.assignee ?? "Unassigned"}: ${a.task}${a.status ? ` (${a.status})` : ""}`),
+      );
+    }
+    lines.push("", "To post this to Slack: /slack" + (id === meetingId ? "" : ` ${m.title}`));
+    return lines.join("\n");
   }
 
   async function send(text: string) {
@@ -310,11 +376,17 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: P
   }
 
   const scopeValue = scoped && meetingId != null ? String(meetingId) : "all";
+  // Meeting names in the "Search in" list; two meetings with the same title get their date.
+  const titleCount = new Map<string, number>();
+  for (const m of meetings) titleCount.set(m.title, (titleCount.get(m.title) ?? 0) + 1);
+  const optionLabel = (m: { title: string; created_at?: string }) =>
+    (titleCount.get(m.title) ?? 0) > 1 && m.created_at ? `${m.title} (${m.created_at.slice(0, 16)})` : m.title;
 
   const suggestions: { icon: IconName; label: string; run: () => void }[] = [
     { icon: "sparkle", label: "Summarize the latest meeting", run: () => send("Summarize the most recent meeting") },
     { icon: "check", label: "Open action items", run: () => send("List the open action items by owner") },
-    { icon: "send", label: "Post to Slack", run: () => pickCommand("/result") },
+    { icon: "list", label: "Show the summary", run: () => send("/result") },
+    { icon: "send", label: "Post to Slack", run: () => pickCommand("/slack") },
     { icon: "mic", label: "Live meeting", run: () => onNavigate("setup") },
     { icon: "upload", label: "Upload a recording", run: () => onNavigate("transcript") },
   ];
@@ -396,7 +468,7 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: P
                 <option value="all">All meetings</option>
                 {meetings.map((m) => (
                   <option key={m.id} value={m.id}>
-                    #{m.id} · {m.title}
+                    {optionLabel(m)}
                   </option>
                 ))}
               </select>
@@ -415,6 +487,8 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate }: P
           onChannels={setSlackChannels}
           onSend={sendSelectedMeeting}
           sending={pending}
+          rev={rev}
+          onManage={() => onNavigate("settings")}
         />
       </div>
     </div>

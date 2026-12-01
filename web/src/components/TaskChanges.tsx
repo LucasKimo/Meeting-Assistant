@@ -151,7 +151,7 @@ export function SessionChangesView({ meetingId, version }: { meetingId: number; 
 
   return (
     <section className="session-changes">
-      <h4>{"Changes in this session"}</h4>
+      <h4>{"Changes In This Session"}</h4>
       {!data.tracked ? (
         <p className="muted">{"Not compared yet. End the meeting or create the summary to compare with tracked tasks."}</p>
       ) : (

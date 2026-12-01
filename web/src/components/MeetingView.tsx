@@ -18,18 +18,21 @@ export function TranscriptList({ utterances, empty }: { utterances?: Utterance[]
   );
 }
 
-export function MeetingView({ meeting }: { meeting: Meeting }) {
+/** headless: the page already shows the name and series above (Meeting Summary). */
+export function MeetingView({ meeting, headless = false }: { meeting: Meeting; headless?: boolean }) {
   const meta = meeting.analysis_meta;
   const none = "(none)";
   return (
     <article className="meeting">
-      <header>
-        <h3>
-          <span className="muted">#{meeting.id}</span> {meeting.title}
-        </h3>
-        <span className={`badge status-${meeting.status}`}>{meeting.status}</span>
-      </header>
-      {meeting.series ? (
+      {!headless && (
+        <header>
+          <h3>
+            {meeting.title}
+          </h3>
+          <span className={`badge status-${meeting.status}`}>{meeting.status}</span>
+        </header>
+      )}
+      {headless ? null : meeting.series ? (
         <p className="session-tag">
           {`Session ${meeting.series.session_no} of `}
           <strong>{meeting.series.name}</strong>
@@ -75,7 +78,7 @@ export function MeetingView({ meeting }: { meeting: Meeting }) {
       )}
       {meeting.action_items && meeting.action_items.length > 0 && (
         <section>
-          <h4>{"Action items"}</h4>
+          <h4>{"Action Items"}</h4>
           <ul className="actions">
             {meeting.action_items.map((a, i) => (
               <li key={i}>

@@ -43,9 +43,75 @@ audio file
         = 그 회의의 voice_profiles(회의별 등록) + 그 회의의 meeting_speakers 연결분
 ```
 
-다른 회의에서만 고른 저장 화자는 후보에 들어오지 않습니다. 임계값 미만이면 기존처럼 "미확인"입니다.
+다른 회의에서만 고른 저장 화자는 후보에 들어오지 않습니다.
+
+### 자동 화자 번호 (Speaker 1, 2…)
+
+등록 목소리와 임계값 미만이면 `voice_engine.assign_speaker`가 이 회의의 `auto_speakers`(번호별 평균 지문)와 비교합니다.
+
+```
+등록 목소리 ≥ SPEAKER_MATCH_THRESHOLD        → 실명
+자동 화자 평균 ≥ AUTO_SPEAKER_THRESHOLD(0.5)  → 그 번호 (발화 ≥ AUTO_SPEAKER_MIN_SEC면 평균 갱신)
+안 맞고 발화 ≥ AUTO_SPEAKER_MIN_SEC(1.5 s)    → 새 번호
+짧은 발화                                     → AUTO_SPEAKER_WEAK_THRESHOLD(0.3) 이상인 가장 가까운 번호, 아니면 미확인
+```
+
+중간 자막(partial)은 비교만 하고 번호를 만들지 않습니다. 번호는 회의 단위라 녹음을 끊었다 다시 켜도 이어집니다.
+`AUTO_SPEAKERS=false`면 예전처럼 등록되지 않은 사람은 모두 "미확인"입니다.
+
+장치 녹음 회의를 끝내면 `final_asr.refine_capture`가 `device.wav`를 ASR 서버 `POST /jobs/diarize`(pyannote)로 다시 나눕니다.
+조각마다 가장 오래 겹치는 pyannote 화자를 붙이고, 그 화자의 이름은 실시간 라벨의 **발화 길이 가중 다수결**로 정합니다
+(같은 녹음 안의 두 pyannote 화자는 같은 이름을 못 가짐 → 더 긴 쪽이 가짐). 자동 번호는 첫 등장 순서로 1부터 다시 매기고,
+회의록의 화자들을 `participants`에 넣습니다. pyannote가 실패하거나 `FINAL_DIARIZE=false`면 실시간 라벨을 그대로 씁니다
+(종료 결과 `final_asr.diarize.status`).
+
+이름 바꾸기: `POST /meetings/{id}/speakers/rename {"renames": {"Speaker 1": "김철수"}}` → `db.rename_speakers`가 한 트랜잭션으로
+회의록·참가자·요약·결정·액션(assignee·task)·정기 회의 할 일(이 회차가 정한 담당자, 변경 이력, 검토 항목)·`auto_speakers`를 바꿉니다.
+자유 문장에서는 `Speaker 1`이 `Speaker 10`에 걸리지 않게 앞뒤를 확인하고, 자동 라벨은 한/영(`화자 1`/`Speaker 1`) 둘 다 찾습니다.
+두 라벨을 같은 이름으로 바꾸면 합쳐집니다. 슬랙 전송은 DB를 읽으므로 바꾼 뒤 보내면 실명으로 나갑니다.
+화면: Summary 페이지의 "Speaker names" (`web/src/components/SpeakerNames.tsx`).
 같은 회의 안에서 이름이 겹치면 회의록 이름(label)이 `Lucas (lucas-kim)`처럼 ID를 붙입니다.
 회의를 지워도 `speaker_profiles`는 남습니다.
+
+### 장치 재생음 녹음 (Windows WASAPI loopback)
+
+Firefox 강의나 Zoom·Teams 소리처럼 **이 PC에서 재생되는 소리**를 백엔드가 직접 녹음합니다.
+웹(Record Live → `Call or lecture only` / `Online call + my voice`)은 시작·종료와 상태 조회만 합니다.
+`Online call + my voice`면 백엔드가 이 PC의 WASAPI 마이크도 열어(`POST /capture/{id}/start {mic_index}`) 두 소리를 섞은
+한 스트림으로 녹음합니다. 마이크가 기준 시간축이고 loopback은 그 위에 더하며, 아직 섞지 않은 마이크 분량보다
+0.3 s 넘게 앞선 loopback만 버려 시계 차이를 맞춥니다. 섞인 소리를 그대로 분할·전사하므로 내 목소리도 자동 화자 번호와
+종료 후 pyannote 재분리에 들어갑니다. 테스트 전용 `CAPTURE_FAKE_MIC=<wav>`로 가짜 마이크를 붙일 수 있습니다.
+코드: `backend/app/system_capture.py`(캡처), `final_asr.refine_capture`(최종 전사), `web/src/audio/systemCapture.ts`(폴링).
+
+```
+POST /capture/{id}/start {device_index}
+  └ 리더 스레드: loopback 스트림 → mono → 16 kHz
+       ├─ CAPTURE_DIR/<회의>/<녹음>/device.wav     원본, 전사를 기다리지 않고 바로 기록
+       └─ 발화 분할(segmenter.ts와 같은 규칙)
+            ├─ segments/NNNN.wav + manifest.json     조각을 먼저 저장
+            ├─ 전사 큐 → voice_engine.transcribe_live(require_ready=False)   ← 실시간 Whisper 자막
+            └─ 말하는 중 1.2 s마다 transcribe_partial                        ← 회색 임시 자막
+GET /capture/{id}/status   0.5 s마다(상태·레벨·임시 자막·새 회의록 줄). 30 s 끊기면 자동 정지
+POST /capture/{id}/finish  stop(마지막 오디오 저장, 파일 닫기) → 저장 확인 → 종료 작업 1회
+  └ refine_capture: device.wav → pyannote(화자 재분리) · manifest의 조각 전부 → Qwen3
+                    → 녹음 시간순으로 회의록 재구성(화자 다수결·번호 재정렬) → OpenAI 분석
+```
+
+- **어떤 오디오를 읽나**: 실시간 Whisper는 분할기가 닫은 조각(메모리, 같은 내용이 `segments/`에도 저장됨)과
+  말하는 중의 스냅숏을 읽습니다. 최종 Qwen3는 디스크의 `segments/*.wav` **전부**를 읽습니다.
+  Whisper가 실패해 seq가 없는 조각도 포함되어, 최종 회의록에서 그 자리를 채웁니다.
+  `device.wav`는 같은 스트림의 원본 전체이며 실패 시 보존·재처리용입니다.
+- **무음과 끊김**: 재생이 멈추면 무음을 채워 녹음을 이어가고 상태만 `silent`입니다.
+  스트림 오류·중단이면 `disconnected`, 저장 쓰기 실패면 `save_failed`입니다.
+- **중복 방지**: 종료 작업 id를 manifest에 적어, 같은 녹음으로 다시 부르면 같은 작업을 돌려줍니다.
+  최종 전사가 실패했을 때만 `{"retry": true}`로 다시 돌립니다.
+- **정리**: 최종 전사·분석이 모두 성공했을 때만 오디오를 지우고(KEEP_LIVE_AUDIO=false) manifest는 남깁니다.
+- **등록 화자**: 참가자를 등록하지 않아도 됩니다. 등록되지 않은 목소리는 `Speaker 1, 2…`로 자동 구분합니다(위 "자동 화자 번호").
+  일반 회의는 정기 회의 추적에 들어가지 않습니다.
+- **로컬 전용**: loopback 접속 + Host가 localhost + Origin이 `CAPTURE_ALLOWED_ORIGINS` 안 + `X-Meeting-Capture: 1`.
+  Vite 프록시를 거치면 Origin은 화면 주소(`http://localhost:5180`), Host는 `127.0.0.1:8000`으로 옵니다.
+- **설정**: `SYSTEM_AUDIO_CAPTURE`(기본 true), `CAPTURE_DIR`(기본 `data/captures`), `CAPTURE_ALLOWED_ORIGINS`.
+  테스트 전용: `CAPTURE_FAKE_DEVICE=<wav>[;disconnect=<초>]`, `CAPTURE_TEST_FAIL_LIVE=<조각 번호,...>`.
 
 ## 4.3 LangGraph
 

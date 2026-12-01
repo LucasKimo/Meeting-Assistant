@@ -30,6 +30,12 @@ class MeetingUpdate(BaseModel):
     status: Optional[str] = None
 
 
+class SpeakerRename(BaseModel):
+    """{"Speaker 1": "김철수", ...}. 두 라벨을 같은 이름으로 바꾸면 한 사람으로 합쳐집니다."""
+
+    renames: dict[str, str]
+
+
 class Utterance(BaseModel):
     seq: int
     speaker: str
@@ -86,6 +92,16 @@ class SlackChannelCreate(BaseModel):
 
 class SlackSendRequest(BaseModel):
     channel_id: Optional[int] = None  # None이면 .env의 기본 채널
+
+
+class EmailRecipientCreate(BaseModel):
+    name: str = Field("", max_length=50)
+    address: str = Field(..., min_length=3, max_length=254)
+
+
+class EmailSendRequest(BaseModel):
+    recipient_ids: list[int] = Field(default_factory=list, max_length=100)  # Settings ▸ Email에 저장한 사람
+    addresses: list[str] = Field(default_factory=list, max_length=100)  # 이번에만 직접 적은 주소
 
 
 class SlackMessageRequest(BaseModel):

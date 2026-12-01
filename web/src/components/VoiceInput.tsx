@@ -12,7 +12,7 @@ export interface VoiceClip {
   filename: string;
 }
 
-/** Record from the mic or pick an audio file. Used by meeting enrollment and the Speakers page. */
+/** Record from the mic or pick an audio file. Used by meeting enrollment and Settings ▸ Speakers. */
 export function useVoiceClip(setStatus: (s: StatusMsg | null) => void) {
   const [recording, setRecording] = useState(false);
   const [clip, setClip] = useState<VoiceClip | null>(null);

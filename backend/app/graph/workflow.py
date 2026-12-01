@@ -90,6 +90,7 @@ def run_meeting_analysis(
         "title": title,
         "transcript": transcript,
         "summary": "",
+        "headline": "",
         "decisions": [],
         "action_items": [],
         "accuracy_score": 0.0,
@@ -114,6 +115,7 @@ def run_meeting_analysis(
                 on_step(min(done, len(NODE_ORDER)), len(NODE_ORDER), nxt)
     return {
         "summary": final.get("summary", ""),
+        "headline": final.get("headline", ""),
         "decisions": final.get("decisions", []),
         "action_items": final.get("action_items", []),
         "accuracy_score": final.get("accuracy_score", 0.0),

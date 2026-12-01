@@ -18,8 +18,11 @@
   같은 방향이면 1에 가깝고, 직각이면 0, 반대 방향이면 -1입니다.
   embed_wave()가 이미 길이를 1로 맞춰 두므로 비교는 방향만 봅니다.
 
-가장 높은 점수가 SPEAKER_MATCH_THRESHOLD(기본 0.5)보다 낮으면
-누구의 목소리로 보기 어려워 "미확인"으로 남깁니다.
+가장 높은 점수가 SPEAKER_MATCH_THRESHOLD(기본 0.5)보다 낮으면 등록된 사람이 아닙니다.
+그때는 assign_speaker()가 자동 화자(auto_speakers 표)의 평균 지문과 비교해
+같은 사람이면 그 번호(Speaker 1, 2…)를, 처음 듣는 목소리면 새 번호를 붙입니다.
+짧은 발화("네")는 지문이 불안정해서 새 번호를 만들지 않고, 지문조차 못 만들면 "미확인"입니다.
+회의가 끝나면 final_asr.py가 pyannote로 다시 나눠 번호를 바로잡습니다.
 임계값을 낮추면 다른 사람을 그 이름으로 붙일 위험이 커지고,
 높이면 본인인데도 미확인이 늘어납니다.
 
@@ -182,20 +185,78 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return float(np.dot(a, b) / denom)
 
 
+def _best(vector: list[float], candidates: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, float]:
+    best, best_score = None, -1.0
+    for item in candidates:
+        score = _cosine(vector, item["embedding"])
+        if score > best_score:
+            best, best_score = item, score
+    return best, best_score
+
+
+def _match_enrolled(meeting_id: int, vector: list[float]) -> tuple[str | None, float]:
+    """등록된 목소리 중 가장 비슷한 이름. 임계값 미만이면 (None, 점수)."""
+    best, score = _best(vector, db.list_voice_embeddings(meeting_id))
+    if best is None or score < config.SPEAKER_MATCH_THRESHOLD:
+        return None, score
+    return str(best["speaker"]), score
+
+
 def match_speaker(meeting_id: int, wav: np.ndarray) -> tuple[str, float]:
     """등록된 벡터 중 코사인 유사도가 가장 높은 이름을 고릅니다. 임계값 미만이면 미확인입니다."""
-    current = embed_wave(wav)
     unknown = tr("미확인", "Unknown")
-    best_name = unknown
-    best_score = -1.0
-    for profile in db.list_voice_embeddings(meeting_id):
-        score = _cosine(current, profile["embedding"])
-        if score > best_score:
-            best_name = str(profile["speaker"])
-            best_score = score
-    if best_score < config.SPEAKER_MATCH_THRESHOLD:
-        return unknown, best_score
-    return best_name, best_score
+    if not db.list_voice_embeddings(meeting_id):  # 등록된 목소리가 없는 회의(예: 강의)
+        return unknown, -1.0
+    name, score = _match_enrolled(meeting_id, embed_wave(wav))
+    return (name or unknown), score
+
+
+# 자동 화자: "비교 → 새 번호 추가/평균 갱신"을 한 번에 하나씩 해서 같은 번호가 두 번 생기지 않게 합니다.
+_auto_lock = threading.Lock()
+
+
+def assign_speaker(meeting_id: int, wav: np.ndarray, allow_new: bool) -> tuple[str, float]:
+    """등록된 사람이면 실명, 아니면 자동 번호(Speaker 1, 2…)를 붙입니다.
+
+    1. 등록 목소리와 SPEAKER_MATCH_THRESHOLD 이상 → 실명
+    2. 자동 화자 평균 지문과 AUTO_SPEAKER_THRESHOLD 이상 → 그 번호(긴 발화면 평균 갱신)
+    3. 안 맞고 AUTO_SPEAKER_MIN_SEC 이상 → 새 번호 (allow_new일 때만)
+    4. 짧은 발화는 AUTO_SPEAKER_WEAK_THRESHOLD 이상인 가장 가까운 번호, 아니면 미확인
+    allow_new=False(중간 자막)는 비교만 하고 표를 바꾸지 않습니다.
+    """
+    unknown = tr("미확인", "Unknown")
+    if not config.AUTO_SPEAKERS:
+        return match_speaker(meeting_id, wav)
+    try:
+        vector = embed_wave(wav)
+    except ValueError:  # 너무 짧거나 거의 무음: 지문을 만들 수 없습니다
+        return unknown, -1.0
+    name, score = _match_enrolled(meeting_id, vector)
+    if name:
+        return name, score
+    long_enough = _as_float(wav).size >= 16000 * config.AUTO_SPEAKER_MIN_SEC
+    with _auto_lock:
+        speakers = db.list_auto_speakers(meeting_id)
+        best, best_score = _best(vector, speakers)
+        if best is not None and best_score >= config.AUTO_SPEAKER_THRESHOLD:
+            if allow_new and long_enough:
+                count = int(best["count"])
+                db.update_auto_speaker(
+                    best["id"], db._merge_vectors(best["embedding"], count, vector, 1), count + 1
+                )
+            return str(best["label"]), best_score
+        if not long_enough:
+            if best is not None and best_score >= config.AUTO_SPEAKER_WEAK_THRESHOLD:
+                return str(best["label"]), best_score
+            return unknown, best_score
+        if not allow_new:
+            return unknown, best_score
+        used = {db.auto_label_no(s["label"]) for s in speakers}
+        n = max((x for x in used if x is not None), default=0) + 1
+        label = db.auto_label(n)
+        db.add_auto_speaker(meeting_id, label, vector)
+        print(f"[voice] new auto speaker meeting={meeting_id} {label} (best={best_score:.3f})")
+        return label, best_score
 
 
 def _is_repetitive(text: str) -> bool:
@@ -274,17 +335,36 @@ def registration_view(meeting_id: int) -> dict[str, Any] | None:
     return view
 
 
-def enroll(meeting_id: int, speaker: str, wav: np.ndarray) -> dict[str, Any]:
+def enroll(meeting_id: int, speaker: str, wav: np.ndarray, add: bool = False) -> dict[str, Any]:
+    """그 회의 참가자의 목소리를 등록합니다.
+
+    add=True면 아직 참가자가 아닌 이름도 받아 참가자 목록에 더합니다. 이미 만든 회의에
+    사람이 새로 들어와 이어서 녹음할 때 씁니다. 목소리 지문을 만든 뒤에만 더하므로,
+    녹음이 짧거나 무음이라 실패하면 참가자 목록도 그대로입니다.
+    """
     meeting = db.get_meeting(meeting_id)
     if not meeting:
         raise ValueError(tr("회의를 찾을 수 없습니다.", "Meeting not found."))
-    name = speaker.strip()
+    name = " ".join(speaker.split())
     participants = list(meeting.get("participants") or [])
     if not name:
         raise ValueError(tr("참가자를 선택하세요.", "Choose a participant."))
-    if name not in participants:
+    new_person = name not in participants
+    if new_person and not add:
         raise ValueError(tr("이 회의 참가자 중에서 선택하세요.", "Choose one of this meeting's participants."))
+    if new_person:
+        if len(name) > 50:
+            raise ValueError(tr("이름은 50자 이하로 적으세요.", "Keep names to 50 characters or fewer."))
+        if db.auto_label_no(name) is not None or name in {"미확인", "Unknown"}:
+            raise ValueError(
+                tr(
+                    f"'{name}'은 자동으로 붙는 화자 이름입니다. 실제 이름을 적으세요.",
+                    f"'{name}' is a label the app gives automatically. Enter a real name.",
+                )
+            )
     embedding = embed_wave(wav)
+    if new_person:
+        db.update_meeting(meeting_id, participants=participants + [name])
     folder = Path(config.VOICE_DIR) / str(meeting_id)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{_safe_name(name)}.wav"
@@ -365,11 +445,15 @@ def delete_profile(profile_id: int) -> bool:
     return True
 
 
-def transcribe_live(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
+def transcribe_live(
+    meeting_id: int, wav: np.ndarray, require_ready: bool = True, timestamp: str | None = None
+) -> dict[str, Any]:
+    """require_ready=False: 장치 재생음 녹음(강의·통화). 등록되지 않은 화자는 미확인으로 남깁니다.
+    timestamp: 회의록에 적을 발화 시각(없으면 지금)."""
     view = registration_view(meeting_id)
     if view is None:
         raise ValueError(tr("회의를 찾을 수 없습니다.", "Meeting not found."))
-    if not view["ready"]:
+    if require_ready and not view["ready"]:
         raise NotReadyError(
             tr(
                 "모든 참가자 목소리를 등록한 뒤 실시간 회의를 시작하세요.",
@@ -382,7 +466,7 @@ def transcribe_live(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
             "reason": tr("말소리가 거의 없어서 건너뛰었습니다.", "Skipped: almost no speech."),
             "transcript": db.get_meeting(meeting_id).get("transcript") or [],  # type: ignore[union-attr]
         }
-    speaker, score = match_speaker(meeting_id, wav)
+    speaker, score = assign_speaker(meeting_id, wav, allow_new=True)
     text = transcribe(wav)
     if not text:
         return {
@@ -392,7 +476,7 @@ def transcribe_live(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
             "score": round(score, 3),
             "transcript": db.get_meeting(meeting_id).get("transcript") or [],  # type: ignore[union-attr]
         }
-    updated = db.append_utterance(meeting_id, speaker, text)
+    updated = db.append_utterance(meeting_id, speaker, text, timestamp=timestamp)
     # Keep this utterance's audio so the meeting-end pass (final_asr.py) can re-transcribe it
     # with Qwen3-ASR while keeping the speaker and timestamp from now.
     last = ((updated or {}).get("transcript") or [None])[-1]
@@ -416,7 +500,7 @@ def transcribe_live(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
     }
 
 
-def transcribe_partial(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
+def transcribe_partial(meeting_id: int, wav: np.ndarray, require_ready: bool = True) -> dict[str, Any]:
     """말하는 도중의 중간 인식. 회의록에 저장하지 않고 화면 표시용으로만 돌려줍니다.
 
     브라우저가 아직 끝나지 않은 발화를 1초 남짓마다 보내면, 지금까지의 글자와
@@ -425,7 +509,7 @@ def transcribe_partial(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
     view = registration_view(meeting_id)
     if view is None:
         raise ValueError(tr("회의를 찾을 수 없습니다.", "Meeting not found."))
-    if not view["ready"]:
+    if require_ready and not view["ready"]:
         raise NotReadyError(
             tr(
                 "모든 참가자 목소리를 등록한 뒤 실시간 회의를 시작하세요.",
@@ -438,7 +522,7 @@ def transcribe_partial(meeting_id: int, wav: np.ndarray) -> dict[str, Any]:
     score: float | None = None
     if _as_float(wav).size >= 16000:  # 1초 이상일 때만 화자를 추정합니다
         try:
-            speaker, best = match_speaker(meeting_id, wav)
+            speaker, best = assign_speaker(meeting_id, wav, allow_new=False)
             score = round(best, 3)
         except ValueError:
             speaker = None

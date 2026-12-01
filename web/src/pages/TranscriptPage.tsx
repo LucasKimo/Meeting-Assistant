@@ -72,7 +72,7 @@ export function TranscriptPage({ onCreated }: Props) {
         await onCreated(saved);
         setStatus(
           ok(
-            `Created meeting #${saved.id} “${saved.title}”: ${speakers.length} speakers, ${res.utterances.length} utterances. Create its summary on the Summary page.`,
+            `Created the meeting “${saved.title}”: ${speakers.length} speakers, ${res.utterances.length} utterances. Create its summary on the Summary page.`,
           ),
         );
         setTitle("");
@@ -89,7 +89,7 @@ export function TranscriptPage({ onCreated }: Props) {
 
   return (
     <>
-      <Section label={"Upload"} title={"Start from a recording"}
+      <Section label={"Upload"} title={"Start From Recording"}
         intro={
           <>
             <p className="muted">

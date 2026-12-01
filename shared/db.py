@@ -10,6 +10,7 @@
   voice_profiles    그 회의에서만 쓰는 참가자 이름과 목소리 임베딩(실수 리스트)
   speaker_profiles  회의와 무관하게 저장해 둔 화자(이름, 고유 ID, 임베딩)
   meeting_speakers  회의 ↔ 저장 화자 연결 (그 회의의 매칭 후보가 됨)
+  auto_speakers     등록 안 된 목소리를 실시간으로 묶은 자동 화자(Speaker 1, 2…)와 평균 지문
   chat_messages     챗봇 세션의 질문·답·근거 회의
   slack_channels    웹에서 등록한 슬랙 웹훅
 
@@ -24,6 +25,7 @@ row_factory = sqlite3.Row 라서 컬럼 이름으로 값을 읽습니다.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sqlite3
 from contextlib import contextmanager
@@ -32,7 +34,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from shared import task_store
-from shared.config import DATABASE_PATH, VOICE_DIR
+from shared.config import CAPTURE_DIR, DATABASE_PATH, VOICE_DIR
 from shared.i18n import tr
 
 KST = timezone(timedelta(hours=9))
@@ -130,6 +132,21 @@ def init_db(db_path: Optional[Path] = None) -> None:
             )
             """
         )
+        # 등록되지 않은 목소리를 실시간으로 묶은 자동 화자(Speaker 1, 2…).
+        # embedding은 그 화자 발화들의 평균 지문(길이 1), count는 평균에 들어간 발화 수입니다.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auto_speakers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                meeting_id INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                embedding TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                UNIQUE(meeting_id, label)
+            )
+            """
+        )
         # 웹에서 등록한 슬랙 Incoming Webhook. webhook_url은 비밀 값이라
         # API 응답에는 backend/app/slack_export.py가 가린 형태로만 내보냅니다.
         conn.execute(
@@ -138,6 +155,17 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
                 webhook_url TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        # Settings ▸ Email에서 저장한 받는 사람. 보내기는 backend/app/email_export.py.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS email_recipients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
+                address TEXT NOT NULL UNIQUE,
                 created_at TEXT NOT NULL
             )
             """
@@ -161,6 +189,8 @@ def _row_to_meeting(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "series_id": row["series_id"] if "series_id" in row.keys() else None,
+        "audio_source": (row["audio_source"] if "audio_source" in row.keys() else None) or "mic",
+        "headline": (row["headline"] if "headline" in row.keys() else None) or "",
     }
 
 
@@ -215,8 +245,10 @@ def update_meeting(meeting_id: int, **fields: Any) -> Optional[dict[str, Any]]:
         "status",
         "transcript",
         "summary",
+        "headline",
         "decisions",
         "action_items",
+        "audio_source",
     }
     payload: dict[str, Any] = {}
     for key, value in fields.items():
@@ -255,6 +287,7 @@ def delete_meeting(meeting_id: int) -> bool:
             return False
         conn.execute("DELETE FROM voice_profiles WHERE meeting_id = ?", (meeting_id,))
         conn.execute("DELETE FROM meeting_speakers WHERE meeting_id = ?", (meeting_id,))
+        conn.execute("DELETE FROM auto_speakers WHERE meeting_id = ?", (meeting_id,))
         conn.execute("DELETE FROM chat_messages WHERE meeting_id = ?", (meeting_id,))
         # 이 회차가 남긴 할 일 이력을 지우고, 남은 이력으로 현재값을 다시 계산합니다.
         task_store.drop_session(conn, meeting_id, now_kst())
@@ -262,6 +295,7 @@ def delete_meeting(meeting_id: int) -> bool:
         if conn.execute("SELECT COUNT(*) FROM meetings").fetchone()[0] == 0:
             conn.execute("DELETE FROM voice_profiles")
             conn.execute("DELETE FROM meeting_speakers")
+            conn.execute("DELETE FROM auto_speakers")
             conn.execute("DELETE FROM chat_messages")
             conn.execute(
                 "DELETE FROM sqlite_sequence "
@@ -275,6 +309,7 @@ def delete_meeting(meeting_id: int) -> bool:
                 "WHERE name = 'meetings'"
             )
     shutil.rmtree(Path(VOICE_DIR) / str(meeting_id), ignore_errors=True)
+    shutil.rmtree(Path(CAPTURE_DIR) / str(meeting_id), ignore_errors=True)
     return True
 
 
@@ -382,6 +417,197 @@ def voice_registration(meeting_id: int) -> dict[str, Any] | None:
         "profiles": linked,
         "ready": ready,
     }
+
+
+# ── 자동 화자 (Speaker 1, 2…) ───────────────────────────────────
+#
+# 목소리를 등록하지 않은 사람은 실시간으로 지문끼리 묶어 번호를 붙입니다(voice_engine.assign_speaker).
+# 라벨은 UI 언어를 따르므로 "Speaker 3"과 "화자 3"은 같은 번호로 봅니다.
+
+AUTO_LABEL_RE = re.compile(r"^(?:Speaker|화자) (\d+)$")
+
+
+def auto_label(n: int) -> str:
+    return tr(f"화자 {n}", f"Speaker {n}")
+
+
+def auto_label_no(label: str) -> int | None:
+    m = AUTO_LABEL_RE.match(label or "")
+    return int(m.group(1)) if m else None
+
+
+def list_auto_speakers(meeting_id: int) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, label, embedding, count FROM auto_speakers WHERE meeting_id = ? ORDER BY id",
+            (meeting_id,),
+        ).fetchall()
+    return [
+        {"id": r["id"], "label": r["label"], "embedding": json.loads(r["embedding"]), "count": r["count"]}
+        for r in rows
+    ]
+
+
+def add_auto_speaker(meeting_id: int, label: str, embedding: list[float]) -> int:
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO auto_speakers (meeting_id, label, embedding, count, created_at) VALUES (?, ?, ?, 1, ?)",
+            (meeting_id, label, json.dumps(embedding), now_kst()),
+        )
+        return int(cur.lastrowid)
+
+
+def update_auto_speaker(speaker_id: int, embedding: list[float], count: int) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE auto_speakers SET embedding = ?, count = ? WHERE id = ?",
+            (json.dumps(embedding), count, speaker_id),
+        )
+
+
+def _merge_vectors(a: list[float], na: int, b: list[float], nb: int) -> list[float]:
+    total = max(na + nb, 1)
+    mixed = [(x * na + y * nb) / total for x, y in zip(a, b)]
+    norm = sum(v * v for v in mixed) ** 0.5 or 1.0
+    return [v / norm for v in mixed]
+
+
+def _relabel_auto_speakers(conn: sqlite3.Connection, meeting_id: int, mapping: dict[str, str]) -> None:
+    """auto_speakers 라벨을 바꿉니다. 바뀐 라벨이 겹치면 평균 지문을 합쳐 한 줄로 만듭니다."""
+    rows = conn.execute(
+        "SELECT id, label, embedding, count FROM auto_speakers WHERE meeting_id = ? ORDER BY id",
+        (meeting_id,),
+    ).fetchall()
+    merged: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        label = mapping.get(r["label"], r["label"])
+        vec, n = json.loads(r["embedding"]), int(r["count"])
+        if label in merged:
+            keep = merged[label]
+            keep["embedding"] = _merge_vectors(keep["embedding"], keep["count"], vec, n)
+            keep["count"] += n
+            keep["drop"].append(r["id"])
+        else:
+            merged[label] = {"id": r["id"], "embedding": vec, "count": n, "drop": []}
+    # 임시 라벨을 거쳐 바꿔서, 1↔2처럼 서로 바꾸는 경우에도 UNIQUE에 걸리지 않게 합니다.
+    for item in merged.values():
+        for drop_id in item["drop"]:
+            conn.execute("DELETE FROM auto_speakers WHERE id = ?", (drop_id,))
+        conn.execute("UPDATE auto_speakers SET label = ? WHERE id = ?", (f"__tmp_{item['id']}", item["id"]))
+    for label, item in merged.items():
+        conn.execute(
+            "UPDATE auto_speakers SET label = ?, embedding = ?, count = ? WHERE id = ?",
+            (label, json.dumps(item["embedding"]), item["count"], item["id"]),
+        )
+
+
+def relabel_auto_speakers(meeting_id: int, mapping: dict[str, str]) -> None:
+    with connect() as conn:
+        _relabel_auto_speakers(conn, meeting_id, mapping)
+
+
+def _label_forms(label: str) -> list[str]:
+    """자유 문장에서 찾을 형태. 자동 라벨은 한/영 두 형태를 모두 찾습니다."""
+    n = auto_label_no(label)
+    if n is None:
+        return [label]
+    return [f"Speaker {n}", f"화자 {n}"]
+
+
+def _text_replacer(mapping: dict[str, str]):
+    """여러 라벨을 한 번에 바꾸는 함수. "Speaker 1"이 "Speaker 10"에 걸리지 않게 앞뒤를 확인합니다.
+
+    뒤에는 한글이 와도 됩니다("Speaker 1이" → "김철수이").
+    """
+    forms: dict[str, str] = {}
+    for old, new in mapping.items():
+        for form in _label_forms(old):
+            forms[form] = new
+    if not forms:
+        return lambda text: text
+    alts = "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True))
+    pattern = re.compile(rf"(?<![A-Za-z0-9_])(?:{alts})(?![A-Za-z0-9_])")
+    return lambda text: pattern.sub(lambda m: forms[m.group(0)], text) if text else text
+
+
+def rename_speakers(meeting_id: int, mapping: dict[str, str]) -> Optional[dict[str, Any]]:
+    """회의록 화자 이름을 바꾸고, 그 이름이 쓰인 곳(요약·결정·액션·할 일 추적)을 한 트랜잭션으로 고칩니다.
+
+    mapping: {"Speaker 1": "김철수", ...}. 두 라벨을 같은 이름으로 바꾸면 한 사람으로 합쳐집니다.
+    """
+    mapping = {old: new for old, new in mapping.items() if old != new}
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM meetings WHERE id = ?", (meeting_id,)).fetchone()
+        if not row:
+            return None
+        if not mapping:
+            return _row_to_meeting(row)
+        meeting = _row_to_meeting(row)
+        sub = _text_replacer(mapping)
+
+        transcript = [
+            dict(u, speaker=mapping.get(u.get("speaker"), u.get("speaker"))) for u in meeting["transcript"]
+        ]
+        participants: list[str] = []
+        for name in meeting["participants"]:
+            name = mapping.get(name, name)
+            if name not in participants:
+                participants.append(name)
+        actions = []
+        for item in meeting["action_items"]:
+            if isinstance(item, dict):
+                item = dict(item)
+                who = str(item.get("assignee") or "")
+                if who:
+                    item["assignee"] = mapping.get(who) or sub(who)
+                item["task"] = sub(str(item.get("task") or ""))
+            actions.append(item)
+        conn.execute(
+            """
+            UPDATE meetings
+            SET transcript = ?, participants = ?, summary = ?, headline = ?, decisions = ?, action_items = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                json.dumps(transcript, ensure_ascii=False),
+                json.dumps(participants, ensure_ascii=False),
+                sub(meeting["summary"]),
+                sub(meeting["headline"]),
+                json.dumps([sub(str(d)) for d in meeting["decisions"]], ensure_ascii=False),
+                json.dumps(actions, ensure_ascii=False),
+                now_kst(),
+                meeting_id,
+            ),
+        )
+
+        def rename_value(value: Any) -> Any:
+            return mapping.get(value, value) if isinstance(value, str) else value
+
+        # 정기 회의 할 일: 이 회차가 정한 담당자, 이 회차의 변경 이력·검토 항목.
+        for r in conn.execute(
+            "SELECT id, assignee FROM tracked_tasks WHERE assignee_meeting_id = ?", (meeting_id,)
+        ).fetchall():
+            conn.execute("UPDATE tracked_tasks SET assignee = ? WHERE id = ?", (rename_value(r["assignee"]), r["id"]))
+        for r in conn.execute(
+            "SELECT id, field, new_value, speaker FROM task_changes WHERE meeting_id = ?", (meeting_id,)
+        ).fetchall():
+            new_value = rename_value(r["new_value"]) if r["field"] == "assignee" else r["new_value"]
+            conn.execute(
+                "UPDATE task_changes SET new_value = ?, speaker = ? WHERE id = ?",
+                (new_value, rename_value(r["speaker"]), r["id"]),
+            )
+        for r in conn.execute(
+            "SELECT id, field, proposed_value, speaker FROM task_reviews WHERE meeting_id = ?", (meeting_id,)
+        ).fetchall():
+            proposed = rename_value(r["proposed_value"]) if r["field"] == "assignee" else r["proposed_value"]
+            conn.execute(
+                "UPDATE task_reviews SET proposed_value = ?, speaker = ? WHERE id = ?",
+                (proposed, rename_value(r["speaker"]), r["id"]),
+            )
+        _relabel_auto_speakers(conn, meeting_id, mapping)
+        row = conn.execute("SELECT * FROM meetings WHERE id = ?", (meeting_id,)).fetchone()
+    return _row_to_meeting(row)
 
 
 # ── 저장 화자 (회의와 무관) ─────────────────────────────────────
@@ -500,7 +726,10 @@ def list_meeting_speakers(meeting_id: int) -> list[dict[str, Any]]:
     ]
 
 
-def append_utterance(meeting_id: int, speaker: str, text: str) -> dict[str, Any] | None:
+def append_utterance(
+    meeting_id: int, speaker: str, text: str, timestamp: str | None = None
+) -> dict[str, Any] | None:
+    """timestamp를 주면(장치 녹음: 녹음 시작 + 발화 시작 위치) 그 시각을, 아니면 지금 시각을 씁니다."""
     meeting = get_meeting(meeting_id)
     if not meeting:
         return None
@@ -515,7 +744,7 @@ def append_utterance(meeting_id: int, speaker: str, text: str) -> dict[str, Any]
             "seq": len(transcript) + 1,
             "speaker": speaker,
             "text": cleaned,
-            "timestamp": now_kst(),
+            "timestamp": timestamp or now_kst(),
         }
     )
     return update_meeting(meeting_id, transcript=transcript, status="live")
@@ -668,6 +897,43 @@ def add_slack_channel(name: str, webhook_url: str) -> dict[str, Any]:
 def delete_slack_channel(channel_id: int) -> bool:
     with connect() as conn:
         cur = conn.execute("DELETE FROM slack_channels WHERE id = ?", (channel_id,))
+        return cur.rowcount > 0
+
+
+# ── 이메일 받는 사람 (backend/app/email_export.py) ─────────────
+
+
+def list_email_recipients() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, name, address, created_at FROM email_recipients ORDER BY name = '', name, address"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+class DuplicateRecipientError(ValueError):
+    """같은 주소가 이미 저장돼 있을 때 (API는 409)."""
+
+
+def add_email_recipient(name: str, address: str) -> dict[str, Any]:
+    """주소 형식 검사는 호출하는 쪽(email_export)이 합니다."""
+    try:
+        with connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO email_recipients (name, address, created_at) VALUES (?, ?, ?)",
+                (name, address, now_kst()),
+            )
+            rid = int(cur.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateRecipientError(
+            tr(f"{address} 은(는) 이미 저장되어 있습니다.", f"{address} is already saved.")
+        ) from exc
+    return {"id": rid, "name": name, "address": address, "created_at": now_kst()}
+
+
+def delete_email_recipient(recipient_id: int) -> bool:
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM email_recipients WHERE id = ?", (recipient_id,))
         return cur.rowcount > 0
 
 

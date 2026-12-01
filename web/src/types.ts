@@ -35,6 +35,15 @@ export interface FinalAsr {
   transcribe_sec?: number;
   reason?: string;
   error?: string;
+  /** Device-audio recordings: every saved segment goes to Qwen3, with or without a live line. */
+  source?: "device";
+  segments?: number;
+  /** Segments still without text (the live pass failed and the final pass did not run). */
+  untranscribed?: number;
+  /** Segments whose live (Whisper) pass failed and that Qwen3 transcribed. */
+  recovered?: number;
+  /** Device meetings: pyannote re-split of the speakers at the end of the meeting. */
+  diarize?: { status: "ok" | "failed" | "off"; speakers?: number; turns?: number; error?: string };
 }
 
 export interface Meeting {
@@ -45,6 +54,8 @@ export interface Meeting {
   status: string;
   transcript?: Utterance[];
   summary?: string | null;
+  /** One sentence with the meeting's main outcome (written with the summary). */
+  headline?: string;
   decisions?: string[];
   action_items?: ActionItem[];
   created_at?: string;
@@ -56,6 +67,89 @@ export interface Meeting {
   series_id?: number | null;
   /** Set on single-meeting responses when the meeting is a session of a recurring meeting. */
   series?: SessionInfo | null;
+  /** "device" when recorded from this PC's speaker/headset (WASAPI loopback). */
+  audio_source?: "mic" | "device";
+  /** Device-audio finish only: false when any step failed or only part was processed. */
+  complete?: boolean;
+  capture?: CaptureFileInfo[];
+}
+
+// ───── Device audio recording (backend: backend/app/system_capture.py) ─────
+
+export interface CaptureDevice {
+  index: number;
+  name: string;
+  default: boolean;
+}
+
+export interface CaptureDevices {
+  available: boolean;
+  reason: string | null;
+  devices: CaptureDevice[];
+  /** Microphones that can be recorded together with the device audio. */
+  inputs?: CaptureDevice[];
+}
+
+export type CaptureState =
+  | "starting"
+  | "recording"
+  | "silent"
+  | "stopping"
+  | "disconnected"
+  | "save_failed"
+  | "stopped";
+
+export interface CaptureSaved {
+  capture_id: string;
+  saved: boolean;
+  state: CaptureState;
+  error: string | null;
+  seconds: number;
+  disconnected_at: number | null;
+  segments: number;
+  live_ok: number;
+  live_failed: number;
+  live_skipped: number;
+  live_pending: number;
+  path: string;
+}
+
+export interface CaptureStatus {
+  active: boolean;
+  capture_id?: string;
+  meeting_id: number;
+  device?: string;
+  /** Microphone mixed into the recording ("Call + my voice"), if any. */
+  mic?: string | null;
+  state: CaptureState | null;
+  error?: string | null;
+  elapsed_sec?: number | null;
+  saved_sec?: number;
+  disconnected_at?: number | null;
+  level_db?: number;
+  peak_db?: number;
+  pending?: number;
+  segments?: number;
+  interim?: { speaker: string | null; text: string } | null;
+  result?: CaptureSaved | null;
+  last_seq?: number;
+  transcript?: Utterance[];
+}
+
+export interface CaptureFileInfo {
+  capture_id: string;
+  state: CaptureState;
+  seconds: number;
+  error: string | null;
+  disconnected_at: number | null;
+  path: string;
+}
+
+export interface CaptureFinish {
+  job_id: string | null;
+  saved: CaptureSaved | null;
+  reused?: boolean;
+  already_finished?: boolean;
 }
 
 // ───── Recurring meetings (backend: shared/task_store.py, backend/app/task_tracking.py) ─────
@@ -160,7 +254,7 @@ export interface SessionChanges {
   reviews: SessionReview[];
 }
 
-/** A speaker saved once on the Speakers page, independent of any meeting. */
+/** A speaker saved once in Settings ▸ Speakers, independent of any meeting. */
 export interface SpeakerProfile {
   id: number;
   /** Unique ID chosen at registration (e.g. "lucas-kim"); tells apart people with the same name. */
@@ -213,6 +307,23 @@ export interface SlackChannel {
 export interface SlackChannelList {
   channels: SlackChannel[];
   editable: boolean;
+}
+
+/** Someone saved in Settings ▸ Email to receive meeting notes. */
+export interface EmailRecipient {
+  id: number;
+  name: string;
+  address: string;
+  created_at: string;
+}
+
+export interface EmailRecipientList {
+  recipients: EmailRecipient[];
+  editable: boolean;
+  /** SMTP is set in .env (host + sender). The password is never sent. */
+  configured: boolean;
+  sender: string;
+  host: string;
 }
 
 export interface ChatSource {

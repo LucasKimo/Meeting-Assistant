@@ -28,6 +28,8 @@ class MeetingState(TypedDict, total=False):
     title: str
     transcript: list[dict[str, Any]]
     summary: str
+    # 요약을 한 문장으로 줄인 것(회의 요약 화면 맨 위 한 줄).
+    headline: str
     decisions: list[str]
     action_items: list[dict[str, Any]]
     accuracy_score: float

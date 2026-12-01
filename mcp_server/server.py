@@ -15,7 +15,7 @@ MCP(Model Context Protocol)는 "채팅 안의 LLM"과 "내 컴퓨터의 프로�
 동작은 세 단계입니다.
 
 1. 발견
-   클라이언트(Cursor)가 서버를 켜고 "어떤 도구가 있니?"라고 묻습니다.
+   클라이언트가 서버를 켜고 "어떤 도구가 있니?"라고 묻습니다.
    FastMCP는 @mcp.tool()이 붙은 함수의 이름, 인자 타입, docstring을
    JSON Schema로 만들어 모델에게 보여 줍니다.
    그래서 docstring은 사람용 주석이면서, 동시에 모델이 도구를 고르는 설명서입니다.
@@ -173,7 +173,7 @@ def search_meetings(query: str) -> str:
 
 @mcp.tool()
 def analyze_meeting(meeting_id: int) -> str:
-    """회의록을 LLM(기본: 로컬 Ollama)으로 분석해 요약·결정사항·액션아이템을 생성하고 저장합니다."""
+    """회의록을 LLM으로 분석해 요약·결정사항·액션아이템을 생성하고 저장합니다."""
     data = _backend_post(
         "/api/v1/meetings/analyze",
         {"meeting_id": meeting_id},

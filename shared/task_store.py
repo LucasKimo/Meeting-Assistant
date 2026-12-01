@@ -114,6 +114,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
         # 기존 회의는 모두 NULL = 일반 회의. 데이터는 그대로입니다.
         conn.execute("ALTER TABLE meetings ADD COLUMN series_id INTEGER")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_meetings_series ON meetings(series_id)")
+    if "audio_source" not in cols:
+        # 녹음 입력: NULL/'mic' = 브라우저 마이크(기존), 'device' = 장치 재생음(WASAPI loopback).
+        conn.execute("ALTER TABLE meetings ADD COLUMN audio_source TEXT")
+    if "headline" not in cols:
+        # 요약을 한 줄로 줄인 문장(회의 요약 화면 맨 위). 기존 회의는 비어 있다가 처음 볼 때 만듭니다.
+        conn.execute("ALTER TABLE meetings ADD COLUMN headline TEXT NOT NULL DEFAULT ''")
 
 
 # ── 현재값 재계산 ─────────────────────────────────────────────

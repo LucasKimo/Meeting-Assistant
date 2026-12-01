@@ -20,7 +20,7 @@ interface Props {
 /** Server times are KST ("2026-11-28 01:30:00"). */
 const parseKst = (s: string) => new Date(`${s.replace(" ", "T")}+09:00`);
 
-function groupOf(updated: string, now = new Date()): string {
+export function groupOf(updated: string, now = new Date()): string {
   const d = parseKst(updated);
   if (Number.isNaN(d.getTime())) return "Older";
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
