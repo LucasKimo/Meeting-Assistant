@@ -4,7 +4,7 @@
 export type ThemePref = "system" | "light" | "dark";
 export type LangPref = "en" | "ko";
 export interface Profile {
-  /** How the user wants to be called. Empty = not set. */
+  /** Old browser-only name; the account's display name (Settings ▸ Profile) replaced it. */
   name: string;
   /** The saved speaker (Settings ▸ Speakers) that is the user's own voice; picked by default in new meetings. */
   speakerId: number | null;

@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { AuthGate } from "./auth";
 import "./styles.css";
 import { applyTheme, watchSystemTheme } from "./prefs";
 
@@ -34,6 +35,8 @@ if (!canMatchOpen) {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <AuthGate>
+      <App />
+    </AuthGate>
   </StrictMode>,
 );

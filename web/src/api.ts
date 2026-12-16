@@ -1,5 +1,6 @@
 import { getLang } from "./prefs";
 import type {
+  AuthUser,
   CaptureDevices,
   CaptureFinish,
   CaptureSaved,
@@ -12,8 +13,6 @@ import type {
   PartialResult,
   SlackChannel,
   SlackChannelList,
-  EmailRecipient,
-  EmailRecipientList,
   Series,
   SeriesDetail,
   SessionChanges,
@@ -23,8 +22,25 @@ import type {
   VoiceRegistration,
 } from "./types";
 
-// Paths are relative: the Vite dev server proxies /api and /health to the
-// Backend (:8000) and /asr to the ASR service (:8001). See vite.config.ts.
+// Paths are relative: the Vite dev server proxies /api and /health to the Backend (:8000).
+// The ASR service (:8001) is reached through the backend at /api/v1/asr/* (login checked there).
+//
+// Login (backend/app/auth.py): the session is an HttpOnly cookie the browser sends by itself.
+// Every request also carries X-Requested-With (the backend refuses changes without it: CSRF).
+// A 401 on any call other than the login itself tells the AuthGate (auth.tsx) to show the login page.
+
+const CSRF = { "X-Requested-With": "meetcap" };
+const AUTH_EVENT = "auth-required";
+
+/** Subscribe to "the session is gone"; returns the unsubscribe function. */
+export function onAuthRequired(fn: () => void): () => void {
+  window.addEventListener(AUTH_EVENT, fn);
+  return () => window.removeEventListener(AUTH_EVENT, fn);
+}
+
+function authLost(path: string) {
+  if (!path.startsWith("/api/v1/auth/")) window.dispatchEvent(new Event(AUTH_EVENT));
+}
 
 export class ApiError extends Error {
   status: number;
@@ -39,14 +55,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // chatbot answers and analysis results come back in it (see shared/i18n.py). Menus stay English.
   const headers = new Headers(init?.headers);
   headers.set("X-Lang", getLang());
+  headers.set("X-Requested-With", CSRF["X-Requested-With"]);
   let res: Response;
   try {
-    res = await fetch(path, { ...init, headers });
+    res = await fetch(path, { ...init, headers, credentials: "same-origin" });
   } catch (err) {
     const msg = "Could not reach the server";
     throw new ApiError(0, `${msg}: ${String(err)}`);
   }
   if (!res.ok) {
+    if (res.status === 401) authLost(path);
     const raw = await res.text().catch(() => "");
     let detail = raw || res.statusText;
     try {
@@ -67,6 +85,21 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 export const api = {
+  // ── Login (backend/app/auth.py) ──
+  me: () => request<{ user: AuthUser; auth: boolean }>("/api/v1/auth/me"),
+  login: (username: string, password: string) =>
+    request<{ user: AuthUser }>("/api/v1/auth/login", json("POST", { username, password })),
+  logout: () => request<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" }),
+  signupInfo: () => request<{ enabled: boolean; code_required: boolean }>("/api/v1/auth/signup"),
+  signup: (username: string, displayName: string, password: string, code: string) =>
+    request<{ user: AuthUser }>(
+      "/api/v1/auth/signup",
+      json("POST", { username, display_name: displayName, password, code }),
+    ),
+  updateMe: (displayName: string) =>
+    request<{ user: AuthUser }>("/api/v1/auth/me", json("PATCH", { display_name: displayName })),
+  changePassword: (current: string, next: string) =>
+    request<{ ok: boolean }>("/api/v1/auth/password", json("POST", { current, new: next })),
 
   listMeetings: () => request<Meeting[]>("/api/v1/meetings"),
   getMeeting: (id: number) => request<Meeting>(`/api/v1/meetings/${id}`),
@@ -113,16 +146,6 @@ export const api = {
     request<{ channel?: string; text: string }>(
       "/api/v1/slack/message",
       json("POST", { text, channel_id: channelId }),
-    ),
-  listEmailRecipients: () => request<EmailRecipientList>("/api/v1/email/recipients"),
-  addEmailRecipient: (name: string, address: string) =>
-    request<EmailRecipient>("/api/v1/email/recipients", json("POST", { name, address })),
-  deleteEmailRecipient: (id: number) =>
-    request<{ deleted: boolean; id: number }>(`/api/v1/email/recipients/${id}`, { method: "DELETE" }),
-  sendEmail: (id: number, recipientIds: number[], addresses: string[]) =>
-    request<{ title: string; to: string[] }>(
-      `/api/v1/meetings/${id}/email`,
-      json("POST", { recipient_ids: recipientIds, addresses }),
     ),
   listSlackChannels: () => request<SlackChannelList>("/api/v1/slack/channels"),
   addSlackChannel: (name: string, webhookUrl: string) =>
@@ -184,7 +207,7 @@ export const api = {
   transcribe: (file: File) => {
     const form = new FormData();
     form.append("file", file);
-    return request<TranscribeResponse>("/asr/transcribe", { method: "POST", body: form });
+    return request<TranscribeResponse>("/api/v1/asr/transcribe", { method: "POST", body: form });
   },
 };
 
@@ -221,6 +244,7 @@ function uploadForm<T>(url: string, form: FormData, onUpload?: (fraction: number
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
     xhr.setRequestHeader("X-Lang", getLang());
+    xhr.setRequestHeader("X-Requested-With", CSRF["X-Requested-With"]);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onUpload?.(e.loaded / e.total);
     };
@@ -232,6 +256,7 @@ function uploadForm<T>(url: string, form: FormData, onUpload?: (fraction: number
         // not JSON
       }
       if (xhr.status >= 200 && xhr.status < 300) return resolve(body as T);
+      if (xhr.status === 401) authLost(url);
       const detail = (body as { detail?: unknown } | null)?.detail;
       reject(new ApiError(xhr.status, typeof detail === "string" ? detail : xhr.responseText.slice(0, 500)));
     };
@@ -259,8 +284,8 @@ export const jobs = {
   transcribe: async (file: File, onUpload?: (fraction: number) => void, onUpdate?: OnJob) => {
     const form = new FormData();
     form.append("file", file);
-    const { job_id } = await uploadForm<{ job_id: string }>("/asr/jobs/transcribe", form, onUpload);
-    return waitForJob<TranscribeResponse>(`/asr/jobs/${job_id}`, onUpdate);
+    const { job_id } = await uploadForm<{ job_id: string }>("/api/v1/asr/jobs/transcribe", form, onUpload);
+    return waitForJob<TranscribeResponse>(`/api/v1/asr/jobs/${job_id}`, onUpdate);
   },
 };
 

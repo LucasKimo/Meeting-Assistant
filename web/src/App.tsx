@@ -3,6 +3,7 @@ import { api, errorMessage } from "./api";
 import { BrandMark, Icon } from "./components/Icon";
 import { MeetingSidebar } from "./components/MeetingSidebar";
 import { NavMenu } from "./components/NavMenu";
+import { UserMenu } from "./components/UserMenu";
 import { Status, fail, info, ok, type StatusMsg } from "./components/Status";
 import { AnalyzePage } from "./pages/AnalyzePage";
 import { ChatPage } from "./pages/ChatPage";
@@ -130,7 +131,7 @@ export default function App() {
 
   // Title per page; after in-app navigation, move focus to the new page's heading.
   useEffect(() => {
-    document.title = route === "home" ? "Meeting Recap" : `${labels[route]} — Meeting Recap`;
+    document.title = route === "home" ? "Meetcap" : `${labels[route]} — Meetcap`;
     if (focusOnRoute) {
       document.getElementById(`title-${route}`)?.focus({ preventScroll: true });
       setFocusOnRoute(false);
@@ -199,6 +200,13 @@ export default function App() {
   const withSidebar = withMeetingSidebar || route === "settings";
   // Settings: the open part (Profile, Theme, ...) is the page heading instead of "Settings".
   const settingsInfo = SETTINGS_SECTIONS.find((s) => s.id === settingsSection) ?? SETTINGS_SECTIONS[0];
+  // Live Meeting: the heading is the meeting on screen (e.g. "Saturday Meeting"), or what is being made.
+  const liveMeeting = drafting ? null : meetings.find((m) => m.id === selectedId);
+  const setupTitle = liveMeeting?.title.trim()
+    ? liveMeeting.title
+    : sessionFor
+      ? `New Session · ${sessionFor.name}`
+      : "New Meeting";
   // Header: Chat · Meetings ▾ (Live Meeting, Upload, All Meetings, Recurring, Speakers) · Summary · Settings
   const MEETING_MENU: PageId[] = ["setup", "transcript", "list", "recurring"];
 
@@ -212,7 +220,7 @@ export default function App() {
         <div className="header-inner">
           <a className="brand" {...linkProps("home")}>
             <BrandMark />
-            <span className="brand-name">Meeting Recap</span>
+            <span className="brand-name">Meetcap</span>
           </a>
           <nav className="top-nav" aria-label={"Main"}>
             <a {...linkProps("home")} className="nav-link" aria-current={route === "home" ? "page" : undefined}>
@@ -242,6 +250,12 @@ export default function App() {
               <Icon name="mic" size={16} />
               {"New Meeting"}
             </a>
+            <UserMenu
+              onProfile={() => {
+                go("settings");
+                pickSettings("profile");
+              }}
+            />
           </div>
         </div>
       </header>
@@ -304,7 +318,7 @@ export default function App() {
             <div key={id} className="panel" hidden={route !== id}>
               <div className="section-head">
                 <h1 id={`title-${id}`} className="section-title" tabIndex={-1}>
-                  {id === "settings" ? settingsInfo.label : titles[id]}
+                  {id === "settings" ? settingsInfo.label : id === "setup" ? setupTitle : titles[id]}
                 </h1>
                 <p className="section-blurb">{id === "settings" ? settingsInfo.desc : blurbs[id]}</p>
               </div>

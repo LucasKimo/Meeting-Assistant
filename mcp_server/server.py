@@ -60,9 +60,11 @@ Cursor에 이 서버를 붙이는 방법
 ────────────────────────────────────────────────────────────────
 MCP는 Cursor가 회의를 "읽고 분석"하는 통로입니다.
 슬랙은 그 결과를 사람 채널에 "메시지로 올리는" 통로입니다.
-슬랙 전송 도구는 이 MCP 서버에 없습니다.
+슬랙·Teams 전송 도구는 이 MCP 서버에 없습니다.
 웹 화면(web/) → Backend POST /api/v1/meetings/{id}/slack
 → backend/app/slack_export.py 가 Incoming Webhook으로 보냅니다.
+  (.env TEAMS_ENABLED=true일 때만: Settings ▸ Webhooks에 등록한 Teams 채널이면
+   backend/app/teams_export.py가 Teams Workflows 웹훅으로 카드를 보냅니다. 기본은 꺼짐.)
 
 Incoming Webhook은 슬랙이 발급하는 비밀 주소입니다.
 그 주소로 HTTP POST {"text": "메시지"} 를 보내면, 고른 채널에 글이 올라갑니다.
@@ -110,16 +112,21 @@ mcp = FastMCP(
     instructions=(
         "류지 프로젝트 회의 어시스턴트 MCP 서버입니다. "
         "회의 목록 조회, 회의록 검색, 요약/액션아이템 분석, 회의 챗봇 질문을 도구로 제공합니다. "
-        "슬랙 전송은 이 서버의 도구가 아닙니다. "
-        "회의 결과를 채널에 올리려면 .env의 SLACK_WEBHOOK_URL과 웹 화면의 슬랙 버튼을 사용합니다."
+        "슬랙·Teams 전송은 이 서버의 도구가 아닙니다. "
+        "회의 결과를 채널에 올리려면 웹 화면 Settings ▸ Webhooks에 채널을 등록하고 Send to Slack 버튼을 사용합니다."
     ),
 )
+
+
+def _auth_headers() -> dict[str, str]:
+    """Backend는 로그인이 필요합니다. .env의 MCP_API_TOKEN을 Bearer 토큰으로 보냅니다(없으면 401)."""
+    return {"Authorization": f"Bearer {config.MCP_API_TOKEN}"} if config.MCP_API_TOKEN else {}
 
 
 def _backend_get(path: str) -> Any:
     """Backend REST를 GET으로 호출합니다. MCP 도구는 이 함수로 DB에 직접 닿지 않습니다."""
     url = f"{config.BACKEND_URL.rstrip('/')}{path}"
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=30.0, headers=_auth_headers()) as client:
         resp = client.get(url)
         resp.raise_for_status()
         return resp.json()
@@ -127,7 +134,7 @@ def _backend_get(path: str) -> Any:
 
 def _backend_post(path: str, payload: dict[str, Any]) -> Any:
     url = f"{config.BACKEND_URL.rstrip('/')}{path}"
-    with httpx.Client(timeout=60.0) as client:
+    with httpx.Client(timeout=60.0, headers=_auth_headers()) as client:
         resp = client.post(url, json=payload)
         resp.raise_for_status()
         return resp.json()

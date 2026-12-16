@@ -206,7 +206,7 @@ function CreateMeeting({ rev, onCreated, sessionFor, onSessionForChange, onManag
     >
       <form onSubmit={submit} className="stack">
         <label>
-          {"Recurring meeting"}
+          {"Meeting"}
           <select
             value={series?.id ?? ""}
             onChange={(e) => {
@@ -216,14 +216,25 @@ function CreateMeeting({ rev, onCreated, sessionFor, onSessionForChange, onManag
               if (!next) setTitle("");
             }}
           >
-            <option value="">{"None — one-off meeting"}</option>
-            {/* Until the list loads, keep the attached recurring meeting selectable so the
-                select never shows "None" for a session that is attached. */}
-            {(series && !seriesList.some((s) => s.id === series.id) ? [series, ...seriesList] : seriesList).map((s) => (
-              <option key={s.id} value={s.id}>
-                {`${s.name} · next session ${(s.session_count ?? 0) + 1}`}
-              </option>
-            ))}
+            {/* Default: a new one-off meeting. Recurring meetings are grouped below it. */}
+            <option value="">{"New Meeting"}</option>
+            {(() => {
+              // Until the list loads, keep the attached recurring meeting selectable so the
+              // select never shows "New Meeting" for a session that is attached.
+              const options =
+                series && !seriesList.some((s) => s.id === series.id) ? [series, ...seriesList] : seriesList;
+              return (
+                options.length > 0 && (
+                  <optgroup label={"Recurring"}>
+                    {options.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {`${s.name} · next session ${(s.session_count ?? 0) + 1}`}
+                      </option>
+                    ))}
+                  </optgroup>
+                )
+              );
+            })()}
           </select>
         </label>
         {series && (

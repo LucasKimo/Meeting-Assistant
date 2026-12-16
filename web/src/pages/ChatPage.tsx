@@ -203,7 +203,7 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate, rev
       "Slack commands (type them in the chat box):",
       ...COMMANDS.map((c) => `• ${c.usage}\n   ${c.description}`),
       "",
-      "e.g. /result · /result Test · /slack · /slack Test to dev · /slack to all · /message #dev Starting 10 min late",
+      "e.g. /result · /result Test · /slack · /slack Test #dev · /slack to all · /message #dev Starting 10 min late",
       "Anything not starting with “/” is a chatbot question.",
     ].join("\n");
 

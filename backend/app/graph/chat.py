@@ -10,6 +10,8 @@
    그 단어가 들어 있는 회의만 고릅니다.
    벡터 DB나 임베딩 검색은 쓰지 않습니다. 부분 문자열 겹침입니다.
    아무것도 안 겹치면 최근 쪽 회의 몇 개를 그래도 넣어, 빈 자료로 답하지 않게 합니다.
+   회의를 고르지 않은 질문이면 전체 회의 한 줄 목록(_catalog)을 맨 앞에 붙여,
+   "회의 목록 보여줘"처럼 단어가 안 겹치는 질문에도 모든 회의가 보이게 합니다.
    meeting_id가 있으면 그 회의만 봅니다.
 
 2. answer
@@ -51,8 +53,9 @@ def _tokens(question: str) -> list[str]:
 
 
 def _meeting_text(meeting: dict[str, Any]) -> str:
+    # 회의 번호(#id)는 넣지 않습니다. 넣으면 답에 "회의 #5"처럼 번호가 나옵니다.
     lines = [
-        f"회의 #{meeting['id']} {meeting.get('title', '')}",
+        f"회의: {meeting.get('title', '')}",
         f"안건: {meeting.get('agenda') or ''}",
         f"요약: {meeting.get('summary') or ''}",
     ]
@@ -62,6 +65,23 @@ def _meeting_text(meeting: dict[str, Any]) -> str:
         lines.append(f"액션: {item.get('assignee', '')} - {item.get('task', '')}")
     for utterance in meeting.get("transcript") or []:
         lines.append(f"{utterance.get('speaker', '?')}: {utterance.get('text', '')}")
+    return "\n".join(lines)
+
+
+def _catalog(meetings: list[dict[str, Any]]) -> str:
+    """저장된 회의 전체의 한 줄 목록. "회의 목록 보여줘"처럼 단어가 안 겹치는 질문에도 전부 보이게."""
+    lines = [tr(f"[전체 회의 목록 — 모두 {len(meetings)}개, 최신순]", f"[All meetings — {len(meetings)} in total, newest first]")]
+    for m in meetings:
+        date = str(m.get("created_at") or "")[:10]
+        state = tr("요약 완료", "Summarized") if m.get("status") == "analyzed" else tr("요약 전", "Not summarized yet")
+        agenda = str(m.get("agenda") or "").strip()
+        parts = [
+            str(m.get("title") or "").strip() or tr("(제목 없음)", "(untitled)"),
+            tr(f"날짜: {date}", f"date: {date}") if date else "",
+            tr(f"안건: {agenda}", f"agenda: {agenda}") if agenda else "",
+            tr(f"상태: {state}", f"status: {state}"),
+        ]
+        lines.append("- " + " · ".join(p for p in parts if p))
     return "\n".join(lines)
 
 
@@ -93,6 +113,10 @@ def retrieve_node(state: ChatState) -> dict[str, Any]:
             sources.append({"meeting_id": meeting["id"], "title": meeting["title"]})
             chunks.append(_meeting_text(meeting)[:1500])
 
+    # 특정 회의를 고르지 않은 질문이면 전체 목록을 맨 앞에 둡니다(자세한 자료는 일부만 들어가도
+    # 목록은 빠지지 않게). 목록은 짧아서 글자 한도 안에 듭니다.
+    if not meeting_id and meetings:
+        chunks.insert(0, _catalog([m for m in meetings if m]))
     context = "\n\n".join(chunks)[:8000]
     return {"context": context, "sources": sources[:8]}
 
@@ -105,9 +129,16 @@ def _llm_answer(question: str, context: str) -> str:
                 "role": "system",
                 "content": tr(
                     "당신은 회의 어시스턴트입니다. 주어진 회의 자료 안에서만 한국어로 답하세요. "
-                    "자료에 없으면 모른다고 말하세요.",
+                    "자료에 없으면 모른다고 말하세요. 회의는 번호(#5 등) 없이 제목으로만 부르세요. "
+                    "회의 목록을 물으면 [전체 회의 목록]에 있는 회의를 빠짐없이, 최신순으로, 아래 형식으로 보여 주세요:\n"
+                    "1. 회의 제목\n    - 안건: …\n    - 상태: …\n2. 다음 회의 제목\n    - 안건: …\n    - 상태: …\n"
+                    "상태는 목록에 적힌 값(요약 완료 / 요약 전)을 그대로 쓰세요.",
                     "You are a meeting assistant. Answer in English, using only the meeting material given. "
                     "If the material does not contain the answer, say you don't know. "
+                    "Refer to meetings by title only, never by number (like #5). "
+                    "When asked for the list of meetings, show every meeting in [All meetings], newest first, in this format:\n"
+                    "1. Meeting title\n    - Agenda: …\n    - Status: …\n2. Next meeting title\n    - Agenda: …\n    - Status: …\n"
+                    "Use the status exactly as listed (Summarized / Not summarized yet). "
                     "The material may be in Korean; answer in English anyway.",
                 ),
             },

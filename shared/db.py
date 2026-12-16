@@ -12,7 +12,7 @@
   meeting_speakers  회의 ↔ 저장 화자 연결 (그 회의의 매칭 후보가 됨)
   auto_speakers     등록 안 된 목소리를 실시간으로 묶은 자동 화자(Speaker 1, 2…)와 평균 지문
   chat_messages     챗봇 세션의 질문·답·근거 회의
-  slack_channels    웹에서 등록한 슬랙 웹훅
+  slack_channels    웹에서 등록한 슬랙·Teams 웹훅 (kind로 구분)
 
 transcript, decisions, action_items, embedding은 표 칸을 늘리지 않고
 JSON 문자열로 넣습니다. 읽을 때 json.loads, 쓸 때 json.dumps입니다.
@@ -33,7 +33,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from shared import task_store
+from shared import auth_store, task_store
 from shared.config import CAPTURE_DIR, DATABASE_PATH, VOICE_DIR
 from shared.i18n import tr
 
@@ -155,24 +155,19 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
                 webhook_url TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'slack'
             )
             """
         )
-        # Settings ▸ Email에서 저장한 받는 사람. 보내기는 backend/app/email_export.py.
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS email_recipients (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL DEFAULT '',
-                address TEXT NOT NULL UNIQUE,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
+        # kind: 'slack' | 'teams' (Teams Workflows 웹훅). 이 칸이 생기기 전에 만든 DB에 더합니다.
+        if "kind" not in {row[1] for row in conn.execute("PRAGMA table_info(slack_channels)")}:
+            conn.execute("ALTER TABLE slack_channels ADD COLUMN kind TEXT NOT NULL DEFAULT 'slack'")
         # 정기 회의 · 추적 할 일 · 변경 이력 (shared/task_store.py). 기존 표는 건드리지 않고
         # meetings에 series_id 칸만 더합니다(NULL = 일반 회의).
         task_store.init_schema(conn)
+        # 계정·로그인 세션 (shared/auth_store.py)
+        auth_store.init_schema(conn)
 
 
 def _row_to_meeting(row: sqlite3.Row) -> dict[str, Any]:
@@ -852,13 +847,13 @@ def list_chat_messages(session_id: str, limit: int = 50) -> list[dict[str, Any]]
     return items
 
 
-# ── 슬랙 채널 (웹에서 등록한 Incoming Webhook) ──────────────────
+# ── 보낼 채널 (웹에서 등록한 Slack Incoming Webhook / Teams Workflows 웹훅) ──────────────────
 
 
 def list_slack_channels() -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, name, webhook_url, created_at FROM slack_channels ORDER BY id"
+            "SELECT id, name, webhook_url, created_at, kind FROM slack_channels ORDER BY id"
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -866,7 +861,7 @@ def list_slack_channels() -> list[dict[str, Any]]:
 def get_slack_channel(channel_id: int) -> Optional[dict[str, Any]]:
     with connect() as conn:
         row = conn.execute(
-            "SELECT id, name, webhook_url, created_at FROM slack_channels WHERE id = ?",
+            "SELECT id, name, webhook_url, created_at, kind FROM slack_channels WHERE id = ?",
             (channel_id,),
         ).fetchone()
     return dict(row) if row else None
@@ -876,13 +871,13 @@ class DuplicateChannelError(ValueError):
     """같은 이름의 슬랙 채널이 이미 있을 때 (API는 409)."""
 
 
-def add_slack_channel(name: str, webhook_url: str) -> dict[str, Any]:
-    """이름이 이미 있으면 DuplicateChannelError. 주소 형식 검사는 호출하는 쪽(slack_export)이 합니다."""
+def add_slack_channel(name: str, webhook_url: str, kind: str = "slack") -> dict[str, Any]:
+    """이름이 이미 있으면 DuplicateChannelError. 주소 형식·kind 판별은 호출하는 쪽(slack_export)이 합니다."""
     try:
         with connect() as conn:
             cur = conn.execute(
-                "INSERT INTO slack_channels (name, webhook_url, created_at) VALUES (?, ?, ?)",
-                (name, webhook_url, now_kst()),
+                "INSERT INTO slack_channels (name, webhook_url, created_at, kind) VALUES (?, ?, ?, ?)",
+                (name, webhook_url, now_kst(), kind),
             )
             channel_id = int(cur.lastrowid)
     except sqlite3.IntegrityError as exc:
@@ -897,43 +892,6 @@ def add_slack_channel(name: str, webhook_url: str) -> dict[str, Any]:
 def delete_slack_channel(channel_id: int) -> bool:
     with connect() as conn:
         cur = conn.execute("DELETE FROM slack_channels WHERE id = ?", (channel_id,))
-        return cur.rowcount > 0
-
-
-# ── 이메일 받는 사람 (backend/app/email_export.py) ─────────────
-
-
-def list_email_recipients() -> list[dict[str, Any]]:
-    with connect() as conn:
-        rows = conn.execute(
-            "SELECT id, name, address, created_at FROM email_recipients ORDER BY name = '', name, address"
-        ).fetchall()
-    return [dict(row) for row in rows]
-
-
-class DuplicateRecipientError(ValueError):
-    """같은 주소가 이미 저장돼 있을 때 (API는 409)."""
-
-
-def add_email_recipient(name: str, address: str) -> dict[str, Any]:
-    """주소 형식 검사는 호출하는 쪽(email_export)이 합니다."""
-    try:
-        with connect() as conn:
-            cur = conn.execute(
-                "INSERT INTO email_recipients (name, address, created_at) VALUES (?, ?, ?)",
-                (name, address, now_kst()),
-            )
-            rid = int(cur.lastrowid)
-    except sqlite3.IntegrityError as exc:
-        raise DuplicateRecipientError(
-            tr(f"{address} 은(는) 이미 저장되어 있습니다.", f"{address} is already saved.")
-        ) from exc
-    return {"id": rid, "name": name, "address": address, "created_at": now_kst()}
-
-
-def delete_email_recipient(recipient_id: int) -> bool:
-    with connect() as conn:
-        cur = conn.execute("DELETE FROM email_recipients WHERE id = ?", (recipient_id,))
         return cur.rowcount > 0
 
 

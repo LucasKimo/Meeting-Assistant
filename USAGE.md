@@ -42,7 +42,7 @@ python scripts/run_all.py      # Backend :8000, ASR :8001, Web :5180 을 함께 
 | Meetings ▸ Live Meeting | 회의 만들기(Create Meeting) → 목소리 등록(Enroll Voices) → 녹음(Record Live). 사이드바에서 저장된 회의를 고르면 회의 만들기 칸은 숨겨집니다. |
 | Meetings ▸ Upload | 이미 있는 녹음 파일을 올려 회의를 만듭니다. |
 | Summary | 선택한 회의의 요약·결정사항·할 일, 화자 이름 바꾸기 |
-| Settings | 왼쪽 메뉴: Webhooks(Slack 채널 등록·삭제) · Email(메일 서버 상태, 받는 사람 저장) · Profile(내 이름·내 저장 목소리) · Speakers(여러 회의에서 다시 쓸 화자 저장) · Theme(System/Light/Dark) · Language(요약·챗봇 답변 언어) |
+| Settings | 왼쪽 메뉴: Webhooks(Slack 채널 등록·삭제) · Profile(내 이름·내 저장 목소리) · Speakers(여러 회의에서 다시 쓸 화자 저장) · Theme(System/Light/Dark) · Language(요약·챗봇 답변 언어) |
 
 오른쪽 위 **New Meeting** 버튼은 일회성 회의를 바로 새로 만듭니다.
 
@@ -107,8 +107,7 @@ Firefox로 틀어 둔 강의나 Zoom·Teams 소리처럼 **이 PC 스피커/헤�
    3. OpenAI 요약
    - 버튼을 여러 번 눌러도 종료 작업은 한 번만 돕니다.
 6. **Summary** 페이지의 `Speaker names`에서 `Speaker 1` 등을 실명으로 바꾸고 `Save names`를 누릅니다.
-   회의록·요약·결정·할 일 담당자가 함께 바뀌므로, 그다음 Slack이나 이메일로 보내면 실명으로 나갑니다.
-   이메일은 Summary의 **Send by Email**에서 저장한 받는 사람을 고르거나 주소를 직접 적어 보냅니다(.env에 SMTP 설정 필요).
+   회의록·요약·결정·할 일 담당자가 함께 바뀌므로, 그다음 Slack으로 보내면 실명으로 나갑니다.
 
 알아둘 점:
 

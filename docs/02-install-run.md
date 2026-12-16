@@ -35,18 +35,24 @@ OLLAMA_MODEL=gemma4:12b  # `ollama list`에 있는 이름
 # OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
 # LLM_TIMEOUT_SEC=300    # 로컬 모델 응답 대기 시간
 # OPENAI_API_KEY=sk-xxx  # LLM_PROVIDER=openai일 때만
-# SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...  # 기본 채널(선택). 웹 상단 Settings → Message channels에서 여러 채널 등록 가능
-# SLACK_WEB_CHANNELS=false  # 인터넷 공개 시: 웹에서 채널 등록·삭제 끄기 (로그인 붙이기 전까지)
-# 이메일 보내기(선택, SMTP). Gmail은 앱 비밀번호. 받는 사람은 웹 Settings ▸ Email에서 저장
-# SMTP_HOST=smtp.gmail.com
-# SMTP_PORT=587
-# SMTP_SECURITY=starttls     # starttls | ssl | none
-# SMTP_USER=you@example.com
-# SMTP_PASSWORD=앱_비밀번호
-# SMTP_FROM=Meeting Recap <you@example.com>
-# EMAIL_WEB_RECIPIENTS=false # 인터넷 공개 시: 웹에서 받는 사람 등록·삭제 끄기
+# SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...  # 기본 채널(선택). 웹 Settings ▸ Webhooks에서 여러 채널 등록 가능
+# SLACK_WEB_CHANNELS=false  # 웹에서 채널 등록·삭제 끄기
+# TEAMS_ENABLED=true        # Teams Workflows 웹훅 채널 켜기(기본 꺼짐, 회사 Microsoft 365 계정 필요)
 ASR_WARMUP=true          # 기동 시 모델 로드(선택)
+
+# 로그인 (필수) — 계정이 없을 때 첫 실행에서 이 관리자 계정을 만듭니다. 만든 뒤에는 DB 비밀번호를 씁니다.
+ADMIN_USERNAME=admin     # 비우면 admin
+ADMIN_PASSWORD=8자_이상_비밀번호
+# SESSION_DAYS=14        # 마지막 사용 후 로그인 유지 일수(쓸 때마다 연장)
+# ALLOWED_ORIGINS=http://localhost:5180,https://demo.example.com  # 화면 주소(CSRF·CORS). 배포 주소를 추가
+# TRUST_PROXY_HEADERS=true  # Cloudflare Tunnel 등 프록시 뒤에서만
+# MCP_API_TOKEN=긴_무작위_값  # MCP 서버가 백엔드를 부를 때 쓰는 토큰(.env 양쪽 같은 값)
+# AUTH_REQUIRED=false    # 로컬 개발 전용: 로그인 끄기
+# SIGNUP_ENABLED=false  # 로그인 화면의 회원가입 끄기(기본 켜짐)
+# SIGNUP_CODE=팀_코드    # 넣으면 이 코드를 아는 사람만 가입. 데모를 밖에 열 때 권장
 ```
+
+> 화면을 열면 로그인부터 합니다. 첫 계정(관리자)은 위 `ADMIN_*`로 만들어지고, 다른 사람은 로그인 화면의 **Create one**으로 가입합니다. 아직 workspace가 없어 가입한 사람은 모든 회의를 봅니다(자세한 계획: `docs/06-workspaces-plan.md`).
 
 > Windows에서는 vLLM/Qwen3 ASR 지원이 제한적일 수 있습니다.  
 > GPU가 없으면 웹 화면에서 **수동 회의록** 또는 **텍스트 힌트**로 LangGraph/MCP 실습이 가능합니다.

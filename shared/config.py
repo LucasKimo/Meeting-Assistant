@@ -41,6 +41,34 @@ ASR_PORT = _int("ASR_PORT", 8001)
 BACKEND_URL = os.getenv("BACKEND_URL", f"http://{BACKEND_HOST}:{BACKEND_PORT}")
 ASR_URL = os.getenv("ASR_URL", f"http://{ASR_HOST}:{ASR_PORT}")
 
+# ── 로그인 (backend/app/auth.py, docs/06-workspaces-plan.md) ───────
+# 계정이 하나도 없을 때 서버 시작 시 이 값으로 사이트 관리자를 만듭니다(그 뒤로는 DB 비밀번호 사용).
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "").strip() or "admin"
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+# 마지막 사용 후 이 일수 동안 로그인 유지(쓸 때마다 연장).
+SESSION_DAYS = _int("SESSION_DAYS", 14)
+# 쿠키 Secure 속성: auto(HTTPS일 때만) | true | false
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "auto").strip().lower()
+# false면 로그인 검사를 끕니다. 로컬 개발 전용(서버가 경고를 출력).
+AUTH_REQUIRED = os.getenv("AUTH_REQUIRED", "true").strip().lower() not in ("0", "false", "no", "off")
+# 화면 주소(Origin). 상태를 바꾸는 요청은 같은 주소이거나 이 목록에 있어야 합니다(CSRF 방지).
+ALLOWED_ORIGINS = [
+    o.strip().rstrip("/")
+    for o in os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:5180,http://127.0.0.1:5180,http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if o.strip()
+]
+# Cloudflare Tunnel 등 프록시 뒤에서만 true: 접속자 IP·HTTPS 여부를 프록시 헤더에서 읽습니다.
+TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "false").strip().lower() in ("1", "true", "yes", "on")
+# MCP 서버 같은 프로그램용 토큰(Authorization: Bearer ...). 비우면 사용 안 함.
+MCP_API_TOKEN = os.getenv("MCP_API_TOKEN", "").strip()
+# 회원가입. SIGNUP_ENABLED=false면 가입 화면을 끕니다(계정은 관리자만).
+# SIGNUP_CODE를 넣으면 그 코드를 아는 사람만 가입합니다(데모 링크가 퍼져도 아무나 못 들어오게).
+SIGNUP_ENABLED = _bool("SIGNUP_ENABLED", True)
+SIGNUP_CODE = os.getenv("SIGNUP_CODE", "").strip()
+
 # ── Storage ────────────────────────────────────────────────────
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(ROOT_DIR / "data" / "meeting.db")))
 if not DATABASE_PATH.is_absolute():
@@ -106,19 +134,10 @@ SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "").strip()
 # SLACK_WEB_CHANNELS: 웹 화면(챗봇 탭)에서 웹훅 채널을 등록·삭제할 수 있게 할지.
 #   로그인이 없으므로 인터넷에 공개할 때는 false로 두세요(보내기·목록 조회는 계속 됩니다).
 SLACK_WEB_CHANNELS = _bool("SLACK_WEB_CHANNELS", True)
-
-# ── 이메일 (backend/app/email_export.py 머리 주석 참고) ─────────
-# SMTP 메일 서버. SMTP_HOST와 보내는 주소(SMTP_FROM 또는 SMTP_USER)가 있어야 보낼 수 있습니다.
-SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
-SMTP_PORT = _int("SMTP_PORT", 587)
-# starttls(587) | ssl(465) | none
-SMTP_SECURITY = (os.getenv("SMTP_SECURITY", "starttls").strip().lower() or "starttls")
-SMTP_USER = os.getenv("SMTP_USER", "").strip()
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
-SMTP_FROM = os.getenv("SMTP_FROM", "").strip()
-# EMAIL_WEB_RECIPIENTS: 웹 화면에서 받는 사람을 등록·삭제할 수 있게 할지(인터넷 공개 시 false).
-EMAIL_WEB_RECIPIENTS = _bool("EMAIL_WEB_RECIPIENTS", True)
-EMAIL_MAX_RECIPIENTS = _int("EMAIL_MAX_RECIPIENTS", 20)
+# TEAMS_ENABLED: Teams Workflows 웹훅 채널(backend/app/teams_export.py)을 쓸지. 기본 꺼짐.
+#   Workflows를 쓸 수 있는 회사(Microsoft 365) 계정이 있을 때 true로. 꺼져 있으면 Teams 주소는
+#   등록되지 않고, 이미 등록된 Teams 채널은 목록에서 숨기고 보내지 않습니다.
+TEAMS_ENABLED = _bool("TEAMS_ENABLED", False)
 
 # ── 실시간 회의: 목소리 지문 + Whisper ─────────────────────────
 # 파일 업로드용 pyannote/Qwen3와 별도입니다.

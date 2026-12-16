@@ -86,14 +86,14 @@ function SeriesRow({ name, sessions }: { name: string; sessions: Meeting[] }) {
       <summary>
         <Icon name="chevron" className="chevron" />
         <span className="row-main">
-          <span className="row-title">
-            {name} <span className="badge">{"Recurring"}</span>
-          </span>
+          <span className="row-title">{name}</span>
           <span className="row-short">
             {`${count} session${count === 1 ? "" : "s"} · latest: ${latest.title}`}
           </span>
         </span>
+        {/* Tags sit at the right edge, like the status tag on one-off meeting rows. */}
         <span className="row-meta">
+          <span className="badge">{"Recurring"}</span>
           <span className="muted small">{`last ${(latest.created_at || "").slice(0, 10)}`}</span>
         </span>
       </summary>

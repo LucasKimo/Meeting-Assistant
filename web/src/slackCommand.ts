@@ -4,8 +4,10 @@ import type { SlackChannel } from "./types";
 //
 //   /result                             show the selected meeting's summary here (what the Summary page shows)
 //   /result <meeting>                   e.g. "/result Test", "/result #2"
-//   /slack                              selected meeting's summary -> checked channels
+//   /slack                              selected meeting's summary -> checked channels (Teams ones too, if Teams is on)
 //   /slack <meeting> to <channels>      e.g. "/slack Test to 미팅2", "/slack to 미팅, 개발", "/slack #2 to all"
+//   /slack <meeting> #<channel> …       e.g. "/slack Speaker Test #미팅", "/slack #2 #미팅 #개발"
+//   Square brackets copied from the usage line are ignored: "/slack [Speaker Test] [#미팅]".
 //   /message <text>                     post <text> as-is to the checked channels
 //   /message #미팅 #개발 <text>          post to the named channels instead
 //   /help                               usage
@@ -24,7 +26,7 @@ export type SlashCommand =
   | { kind: "message"; text: string; channels?: SlackChannel[] }
   /** Show a meeting's summary in the chat (nothing is sent). */
   | { kind: "result"; meetingId?: number }
-  /** Post a meeting's summary to Slack. */
+  /** Post a meeting's summary to the chosen channels. */
   | { kind: "slack"; meetingId?: number; channels?: SlackChannel[] }
   | { kind: "help" }
   | { kind: "error"; message: string };
@@ -44,9 +46,9 @@ export const COMMANDS: CommandInfo[] = [
   },
   {
     name: "/slack",
-    usage: "/slack [meeting] [to channel, …]",
+    usage: "/slack [meeting] [#channel …]",
     description:
-      "Posts a meeting's summary to Slack. No meeting = the selected one; no channel = the checked ones. “to all” = every channel.",
+      "Posts a meeting's summary to Slack, e.g. /slack Speaker Test #미팅. No meeting = the selected one; no channel = the checked ones. “to all” = every channel (“to 미팅, 개발” also works).",
   },
   {
     name: "/message",
@@ -126,6 +128,13 @@ export function resolveMeeting(spec: string, meetings: MeetingRef[]): MeetingRef
 const channelList = (channels: SlackChannel[]) =>
   channels.map((c) => (c.default ? c.name : `#${c.name}`)).join(", ") || "-";
 
+/** "[Speaker Test] [#미팅]" -> "Speaker Test #미팅": people copy the brackets from the usage line. */
+const unbracket = (s: string) =>
+  s
+    .replace(/\[([^[\]]*)\]/g, " $1 ")
+    .replace(/\s+/g, " ")
+    .trim();
+
 /** null = not a slash command (send it to the chatbot). */
 export function parseSlash(
   input: string,
@@ -150,7 +159,8 @@ export function parseSlash(
     const picked: string[] = [];
     let body = rest;
     for (;;) {
-      const m = body.match(/^#(\S+)\s*/);
+      // "#미팅" or "[#미팅]" (brackets copied from the usage line).
+      const m = body.match(/^\[?#([^\s\]]+)\]?\s*/);
       if (!m) break;
       picked.push(m[1]);
       body = body.slice(m[0].length);
@@ -169,13 +179,30 @@ export function parseSlash(
     return { kind: "message", text: body.trim(), channels: found };
   }
 
-  // /result [meeting] · /slack [meeting] [to channels]
-  let meetingSpec = rest;
+  // /result [meeting] · /slack [meeting] [to channels] · /slack [meeting] #channel …
+  // Square brackets copied from the usage line ("[Speaker Test] [#미팅]") are dropped.
+  const args = unbracket(rest);
+  let meetingSpec = args;
   let channelSpec = "";
-  const to = rest.match(/(?:^|\s)to\s+(.+)$/i);
+  const to = args.match(/(?:^|\s)to\s+(.+)$/i);
   if (to) {
     channelSpec = to[1];
-    meetingSpec = rest.slice(0, to.index).trim();
+    meetingSpec = args.slice(0, to.index).trim();
+  } else {
+    // Trailing #channel tokens pick the channels ("/slack Speaker Test #미팅 #개발").
+    // "#2" is a meeting number, not a channel, so a number stops the peeling.
+    const tokens = args.split(/\s+/).filter(Boolean);
+    const picked: string[] = [];
+    while (tokens.length > 0) {
+      const m = tokens[tokens.length - 1].replace(/,+$/, "").match(/^#(.+)$/);
+      if (!m || /^\d+$/.test(m[1])) break;
+      picked.unshift(m[1]);
+      tokens.pop();
+    }
+    if (picked.length > 0) {
+      channelSpec = picked.join(" ");
+      meetingSpec = tokens.join(" ").replace(/,+$/, "").trim();
+    }
   }
   if (name === "/result" && channelSpec) {
     return {

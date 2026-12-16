@@ -12,11 +12,12 @@ CORS는 웹 화면(다른 포트)의 브라우저 요청을 받기 위한 허용
 경로와 담당:
   POST /api/v1/meetings/analyze      LangGraph 요약·결정·액션
   POST /api/v1/chat                  검색 후 LLM 답변 (기본: 로컬 Ollama)
-  POST /api/v1/meetings/{id}/slack   슬랙 Incoming Webhook (body.channel_id로 채널 선택)
-  GET/POST/DELETE /api/v1/slack/channels  웹에서 등록한 슬랙 채널 (주소는 가려서 응답)
+  POST /api/v1/meetings/{id}/slack   슬랙/Teams 채널로 보내기 (body.channel_id로 채널 선택)
+  GET/POST/DELETE /api/v1/slack/channels  웹에서 등록한 슬랙·Teams 채널 (주소는 가려서 응답, kind로 구분)
   POST /api/v1/slack/message         직접 쓴 메시지를 채널로 보내기
-  POST /api/v1/meetings/{id}/email   회의 요약을 이메일로 (SMTP, body.recipient_ids / addresses)
-  GET/POST/DELETE /api/v1/email/recipients  저장한 받는 사람 + SMTP 설정 상태
+  POST /api/v1/auth/login · logout · password, GET/PATCH /api/v1/auth/me   로그인(backend/app/auth.py)
+  /api/v1/asr/*                      로그인 확인 후 ASR 서버로 중계(backend/app/asr_proxy.py)
+  ※ /health와 로그인 API 말고는 모두 로그인 필요. 상태를 바꾸는 요청은 X-Requested-With: meetcap 필요
   POST /api/v1/meetings/{id}/voices  목소리 임베딩 등록 (그 회의에서만)
   GET/POST/DELETE /api/v1/speakers   회의와 무관한 저장 화자 (POST /meetings의 speaker_ids로 연결)
   POST /api/v1/meetings/{id}/live    실시간 발화 (Whisper + 화자 매칭, 회의록에 저장)
@@ -53,7 +54,7 @@ from asr.app.services.audio_utils import load_audio_bytes_16k  # noqa: E402
 from backend.app import voice_engine  # noqa: E402
 from backend.app.graph.chat import run_chat  # noqa: E402
 from backend.app.graph.workflow import run_meeting_analysis  # noqa: E402
-from backend.app import email_export, final_asr, slack_export, system_capture, task_tracking  # noqa: E402
+from backend.app import asr_proxy, auth, final_asr, slack_export, system_capture, task_tracking  # noqa: E402
 from shared import config, db, llm  # noqa: E402
 from shared.i18n import reset_lang, set_lang, tr  # noqa: E402
 from shared.jobs import JobStore  # noqa: E402
@@ -64,8 +65,6 @@ from shared.schemas import (  # noqa: E402
     HealthResponse,
     MeetingCreate,
     MeetingUpdate,
-    EmailRecipientCreate,
-    EmailSendRequest,
     SeriesCreate,
     SlackChannelCreate,
     SlackMessageRequest,
@@ -83,11 +82,17 @@ app = FastAPI(
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
+    # 로그인 쿠키를 쓰므로 아무 사이트나(*) 허용하지 않고 화면 주소만 허용합니다.
+    allow_origins=config.ALLOWED_ORIGINS,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# 로그인·CSRF 검사(backend/app/auth.py). 아래 ui_language보다 먼저 등록해서 그 안쪽에서 돕니다
+# (그래야 401·403 문구도 X-Lang 언어를 따릅니다).
+app.middleware("http")(auth.auth_middleware)
+app.include_router(auth.router)
+app.include_router(asr_proxy.router)
 
 
 JOBS = JobStore()
@@ -131,6 +136,9 @@ def on_startup() -> None:
 
     quiet_logs.install()  # hide the 0.5 s progress polling from the access log
     db.init_db()
+    auth.bootstrap()
+    if not config.AUTH_REQUIRED:
+        print("[auth] WARNING: AUTH_REQUIRED=false — anyone who can reach this server can use it. Local development only.")
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -477,10 +485,10 @@ def remove_meeting(meeting_id: int):
 
 @app.post("/api/v1/meetings/{meeting_id}/slack")
 def send_meeting_slack(meeting_id: int, payload: SlackSendRequest | None = None):
-    """슬랙 Incoming Webhook으로 회의 한 건을 보냅니다.
+    """회의 한 건을 고른 채널로 보냅니다(슬랙 Incoming Webhook 또는 Teams Workflows 웹훅).
 
-    주소는 환경변수 SLACK_WEBHOOK_URL입니다. 만드는 법은
-    mcp_server/server.py와 backend/app/slack_export.py 맨 위 주석에 적혀 있습니다.
+    채널을 안 고르면 .env의 SLACK_WEBHOOK_URL(슬랙 기본 채널). 만드는 법은
+    backend/app/slack_export.py · backend/app/teams_export.py 맨 위 주석에 적혀 있습니다.
     """
     if not db.get_meeting(meeting_id):
         raise HTTPException(status_code=404, detail="Meeting not found")
@@ -514,15 +522,19 @@ def _require_slack_editing() -> None:
         raise HTTPException(
             status_code=403,
             detail=tr(
-                "웹에서 슬랙 채널을 바꾸는 기능이 꺼져 있습니다 (SLACK_WEB_CHANNELS=false).",
-                "Changing Slack channels from the web is turned off (SLACK_WEB_CHANNELS=false).",
+                "웹에서 채널을 바꾸는 기능이 꺼져 있습니다 (SLACK_WEB_CHANNELS=false).",
+                "Changing channels from the web is turned off (SLACK_WEB_CHANNELS=false).",
             ),
         )
 
 
 @app.get("/api/v1/slack/channels")
 def slack_channels():
-    return {"channels": slack_export.list_channels(), "editable": config.SLACK_WEB_CHANNELS}
+    return {
+        "channels": slack_export.list_channels(),
+        "editable": config.SLACK_WEB_CHANNELS,
+        "teams": config.TEAMS_ENABLED,  # false면 화면은 Slack 전용으로 보임
+    }
 
 
 @app.post("/api/v1/slack/channels")
@@ -539,59 +551,8 @@ def add_slack_channel(payload: SlackChannelCreate):
 def remove_slack_channel(channel_id: int):
     _require_slack_editing()
     if not db.delete_slack_channel(channel_id):
-        raise HTTPException(status_code=404, detail="Slack channel not found")
+        raise HTTPException(status_code=404, detail="Channel not found")
     return {"deleted": True, "id": channel_id}
-
-
-@app.post("/api/v1/meetings/{meeting_id}/email")
-def send_meeting_email(meeting_id: int, payload: EmailSendRequest):
-    """회의 요약을 이메일 한 통으로 보냅니다(받는 사람 모두 To). SMTP 설정은 email_export.py 머리 주석."""
-    try:
-        return email_export.send_meeting(meeting_id, payload.recipient_ids, payload.addresses)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-
-def _require_email_editing() -> None:
-    if not config.EMAIL_WEB_RECIPIENTS:
-        raise HTTPException(
-            status_code=403,
-            detail=tr(
-                "웹에서 받는 사람을 바꾸는 기능이 꺼져 있습니다 (EMAIL_WEB_RECIPIENTS=false).",
-                "Changing email recipients from the web is turned off (EMAIL_WEB_RECIPIENTS=false).",
-            ),
-        )
-
-
-@app.get("/api/v1/email/recipients")
-def email_recipients():
-    return {
-        "recipients": email_export.list_recipients(),
-        "editable": config.EMAIL_WEB_RECIPIENTS,
-        **email_export.status(),
-    }
-
-
-@app.post("/api/v1/email/recipients")
-def add_email_recipient(payload: EmailRecipientCreate):
-    _require_email_editing()
-    try:
-        return email_export.add_recipient(payload.name, payload.address)
-    except ValueError as exc:
-        status = 409 if isinstance(exc, db.DuplicateRecipientError) else 400
-        raise HTTPException(status_code=status, detail=str(exc)) from exc
-
-
-@app.delete("/api/v1/email/recipients/{recipient_id}")
-def remove_email_recipient(recipient_id: int):
-    _require_email_editing()
-    if not db.delete_email_recipient(recipient_id):
-        raise HTTPException(status_code=404, detail="Recipient not found")
-    return {"deleted": True, "id": recipient_id}
 
 
 @app.post("/api/v1/chat")

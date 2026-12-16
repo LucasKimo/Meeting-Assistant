@@ -2,11 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { Status, fail, type StatusMsg } from "./Status";
 import { Icon } from "./Icon";
-import { channelKey, channelLabel, saveChannelKeys, savedChannelKeys } from "../slackChannels";
+import { channelKey, channelKind, channelLabel, saveChannelKeys, savedChannelKeys } from "../slackChannels";
 import type { SlackChannel } from "../types";
 
-// In the chat's + menu: pick which Slack channels to send to (one or more) and send the
-// selected meeting. Adding and removing channels lives on the Settings page.
+// In the chat's + menu and on the summary: pick which channels (Slack and/or Teams) to send to,
+// one or more, and send the selected meeting. Adding and removing channels lives on the Settings page.
 
 export { channelLabel };
 
@@ -52,6 +52,9 @@ export function SlackPanel({ selected, onSelect, onSend, sending, onChannels, re
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rev]);
 
+  // Kind badges only matter when Teams channels are listed (the server hides them while Teams is off).
+  const hasTeams = channels.some((c) => c.kind === "teams");
+
   function choose(next: SlackChannel[]) {
     saveChannelKeys(next.map(channelKey));
     onSelect(next);
@@ -75,6 +78,7 @@ export function SlackPanel({ selected, onSelect, onSend, sending, onChannels, re
               <label key={channelKey(c)} className={`chip ${on ? "on" : ""}`}>
                 <input type="checkbox" checked={on} onChange={(e) => toggle(c, e.target.checked)} />
                 {channelLabel(c)}
+                {hasTeams && <span className="badge channel-kind">{channelKind(c)}</span>}
               </label>
             );
           })}

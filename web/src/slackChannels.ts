@@ -7,6 +7,8 @@ const STORAGE_KEY = "slack-channels";
 
 export const channelKey = (c: SlackChannel) => (c.id == null ? "default" : String(c.id));
 export const channelLabel = (c: SlackChannel) => (c.default ? c.name : `#${c.name}`);
+/** "Slack" / "Teams", for the small badge next to a channel name. */
+export const channelKind = (c: SlackChannel) => (c.kind === "teams" ? "Teams" : "Slack");
 
 /** Saved channel keys, or null when nothing was ever saved (first visit). */
 export function savedChannelKeys(): string[] | null {

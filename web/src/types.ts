@@ -295,10 +295,19 @@ export interface PartialResult {
   score: number | null;
 }
 
-/** A Slack channel as the backend shows it: the webhook URL itself is never sent. */
+/** The logged-in account (GET /api/v1/auth/me). */
+export interface AuthUser {
+  id: number;
+  username: string;
+  display_name: string;
+  is_site_admin: boolean;
+}
+
+/** A Slack or Teams channel as the backend shows it: the webhook URL itself is never sent. */
 export interface SlackChannel {
-  id: number | null; // null = default channel from .env
+  id: number | null; // null = default channel from .env (always Slack)
   name: string;
+  kind: "slack" | "teams";
   masked: string;
   created_at: string | null;
   default: boolean;
@@ -307,23 +316,8 @@ export interface SlackChannel {
 export interface SlackChannelList {
   channels: SlackChannel[];
   editable: boolean;
-}
-
-/** Someone saved in Settings ▸ Email to receive meeting notes. */
-export interface EmailRecipient {
-  id: number;
-  name: string;
-  address: string;
-  created_at: string;
-}
-
-export interface EmailRecipientList {
-  recipients: EmailRecipient[];
-  editable: boolean;
-  /** SMTP is set in .env (host + sender). The password is never sent. */
-  configured: boolean;
-  sender: string;
-  host: string;
+  /** Teams channels are on (TEAMS_ENABLED in .env). Off = the screens are Slack-only. */
+  teams?: boolean;
 }
 
 export interface ChatSource {

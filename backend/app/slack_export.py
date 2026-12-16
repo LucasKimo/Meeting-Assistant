@@ -35,6 +35,13 @@ text 안의 *단어* 는 슬랙 mrkdwn에서 굵은 글씨가 됩니다.
   - 로그인이 없으므로, 인터넷에 공개할 때는 .env에 SLACK_WEB_CHANNELS=false 를 두어
     웹 등록·삭제를 끄세요. 로그인을 붙이면 등록·삭제는 관리자 전용으로 바꿉니다.
 
+Teams 채널 (기본 꺼짐: .env TEAMS_ENABLED=true 일 때만)
+----------
+같은 목록(slack_channels 표, kind='teams')에 Teams Workflows 웹훅도 등록할 수 있습니다.
+add_channel()이 주소 모양으로 종류를 정하고, 보낼 때 _resolve()가 고른 종류에 따라
+슬랙 mrkdwn 또는 Teams 카드(backend/app/teams_export.py)로 보냅니다. 본문 내용은
+build_meeting_message()가 한 번 만들고 두 형식이 같이 씁니다. 설정법은 teams_export.py 맨 위.
+
 MCP 서버(mcp_server/server.py)에는 슬랙 도구가 없습니다.
 Cursor용 조회/분석과, 사람 채널로 올리는 일이 나뉘어 있습니다.
 같은 설정 설명은 MCP 서버 파일 맨 위 주석에도 있습니다.
@@ -47,16 +54,20 @@ from typing import Any
 
 import httpx
 
+from backend.app import teams_export
 from shared import config, db
 from shared.i18n import tr
 
 
-def format_meeting_message(meeting: dict[str, Any]) -> str:
+def build_meeting_message(meeting: dict[str, Any]) -> dict[str, Any]:
+    """슬랙·Teams 공통 본문. {"title", "agenda", "sections": [{"heading", "note", "lines"}]}.
+
+    각 채널 모듈이 이 구조를 자기 형식으로 그립니다(슬랙 mrkdwn: format_meeting_message,
+    Teams 카드: teams_export.meeting_card). 보낼 내용이 없으면 ValueError.
+    """
     title = str(meeting.get("title") or tr("회의", "Meeting"))
-    lines = [f"*{title}*"]
     agenda = str(meeting.get("agenda") or "").strip()
-    if agenda:
-        lines.append(f"{tr('안건', 'Agenda')}: {agenda}")
+    sections: list[dict[str, Any]] = []
 
     summary = str(meeting.get("summary") or "").strip()
     decisions = [str(item) for item in (meeting.get("decisions") or []) if str(item).strip()]
@@ -64,20 +75,20 @@ def format_meeting_message(meeting: dict[str, Any]) -> str:
     transcript = list(meeting.get("transcript") or [])
 
     if summary:
-        lines.extend(["", tr("*요약*", "*Summary*"), summary])
+        sections.append({"heading": tr("요약", "Summary"), "lines": [summary]})
     if decisions:
-        lines.extend(["", tr("*결정*", "*Decisions*"), *(f"• {item}" for item in decisions)])
+        sections.append({"heading": tr("결정", "Decisions"), "lines": [f"• {item}" for item in decisions]})
     if actions:
-        lines.append("")
-        lines.append(tr("*액션*", "*Action items*"))
+        action_lines = []
         for item in actions:
             who = str(item.get("assignee") or tr("미정", "Unassigned"))
             task = str(item.get("task") or "").strip()
             if task:
-                lines.append(f"• {who}: {task}")
-    change_lines = _session_change_lines(meeting)
-    if change_lines:
-        lines.extend(["", *change_lines])
+                action_lines.append(f"• {who}: {task}")
+        sections.append({"heading": tr("액션", "Action items"), "lines": action_lines})
+    change_section = _session_change_section(meeting)
+    if change_section:
+        sections.append(change_section)
     if not summary and not decisions and not actions:
         if not transcript:
             raise ValueError(
@@ -86,15 +97,28 @@ def format_meeting_message(meeting: dict[str, Any]) -> str:
                     "This meeting has nothing to send yet. Hold the meeting or save a transcript first.",
                 )
             )
-        lines.extend(["", tr("*회의록*", "*Transcript*")])
+        transcript_lines = []
         for utterance in transcript[:40]:
             speaker = str(utterance.get("speaker") or "?")
             text = str(utterance.get("text") or "").strip()
             if text:
-                lines.append(f"{speaker}: {text}")
+                transcript_lines.append(f"{speaker}: {text}")
         if len(transcript) > 40:
-            lines.append(tr(f"… 외 {len(transcript) - 40}개", f"… and {len(transcript) - 40} more"))
+            transcript_lines.append(tr(f"… 외 {len(transcript) - 40}개", f"… and {len(transcript) - 40} more"))
+        sections.append({"heading": tr("회의록", "Transcript"), "lines": transcript_lines})
 
+    return {"title": title, "agenda": agenda, "sections": sections}
+
+
+def format_meeting_message(meeting: dict[str, Any]) -> str:
+    """슬랙 mrkdwn 글. *단어* 는 굵게."""
+    message = build_meeting_message(meeting)
+    lines = [f"*{message['title']}*"]
+    if message["agenda"]:
+        lines.append(f"{tr('안건', 'Agenda')}: {message['agenda']}")
+    for section in message["sections"]:
+        heading = f"*{section['heading']}*" + (f" {section['note']}" if section.get("note") else "")
+        lines.extend(["", heading, *section["lines"]])
     return "\n".join(lines)[:3500]
 
 
@@ -106,18 +130,16 @@ def _fmt_value(field: str, value: Any) -> str:
     return str(value)
 
 
-def _session_change_lines(meeting: dict[str, Any]) -> list[str]:
-    """정기 회의 회차면 '이번 회차의 변경 사항'(확정된 것만) 줄을 만듭니다. 확인 필요 항목은 넣지 않습니다."""
+def _session_change_section(meeting: dict[str, Any]) -> dict[str, Any] | None:
+    """정기 회의 회차면 '이번 회차의 변경 사항'(확정된 것만) 구역을 만듭니다. 확인 필요 항목은 넣지 않습니다."""
     if not meeting.get("series_id") or meeting.get("id") is None:
-        return []
+        return None
     view = db.session_task_changes(int(meeting["id"]))
     if not view or not view.get("series") or not view.get("tracked"):
-        return []
+        return None
     info = view["series"]
-    header = tr(
-        f"*이번 회차의 변경 사항* ({info['name']} {info['session_no']}회차)",
-        f"*Changes in this session* ({info['name']}, session {info['session_no']})",
-    )
+    heading = tr("이번 회차의 변경 사항", "Changes in this session")
+    note = tr(f"({info['name']} {info['session_no']}회차)", f"({info['name']}, session {info['session_no']})")
     names = {"assignee": tr("담당자", "Owner"), "due": tr("기한", "Due"), "status": tr("상태", "Status")}
     created: dict[int, dict[str, Any]] = {}
     lines: list[str] = []
@@ -143,7 +165,7 @@ def _session_change_lines(meeting: dict[str, Any]) -> list[str]:
     reviews = len(view.get("reviews") or [])
     if reviews:
         lines.append(tr(f"(확인 필요 {reviews}건은 앱에서 확인하세요)", f"({reviews} item(s) need review in the app)"))
-    return [header, *lines]
+    return {"heading": heading, "note": note, "lines": lines}
 
 
 _WEBHOOK_RE = re.compile(
@@ -171,12 +193,19 @@ def mask_webhook(url: str) -> str:
     return f"hooks.slack.com/…/{tail}"
 
 
+def _kind(channel: dict[str, Any]) -> str:
+    return "teams" if channel.get("kind") == "teams" else "slack"
+
+
 def _public(channel: dict[str, Any]) -> dict[str, Any]:
     """화면에 보낼 모양. webhook_url 원문은 넣지 않습니다."""
+    kind = _kind(channel)
+    masker = teams_export.mask_webhook if kind == "teams" else mask_webhook
     return {
         "id": channel["id"],
         "name": channel["name"],
-        "masked": mask_webhook(channel["webhook_url"]),
+        "kind": kind,
+        "masked": masker(channel["webhook_url"]),
         "created_at": channel.get("created_at"),
         "default": False,
     }
@@ -189,6 +218,7 @@ def _default_channel() -> dict[str, Any] | None:
     return {
         "id": None,
         "name": tr("기본 채널 (.env)", "Default channel (.env)"),
+        "kind": "slack",
         "masked": mask_webhook(url),
         "created_at": None,
         "default": True,
@@ -196,7 +226,7 @@ def _default_channel() -> dict[str, Any] | None:
 
 
 def list_channels() -> list[dict[str, Any]]:
-    items = [_public(c) for c in db.list_slack_channels()]
+    items = [_public(c) for c in db.list_slack_channels() if config.TEAMS_ENABLED or _kind(c) != "teams"]
     default = _default_channel()
     return ([default] if default else []) + items
 
@@ -205,12 +235,34 @@ def add_channel(name: str, webhook_url: str) -> dict[str, Any]:
     cleaned_name = name.strip().lstrip("#").strip()
     if not cleaned_name:
         raise ValueError(tr("채널 이름을 입력하세요.", "Enter a channel name."))
-    url = validate_webhook(webhook_url)
-    return _public(db.add_slack_channel(cleaned_name, url))
+    cleaned_url = (webhook_url or "").strip()
+    if _WEBHOOK_RE.fullmatch(cleaned_url):
+        kind = "slack"
+    elif config.TEAMS_ENABLED and teams_export.is_webhook(cleaned_url):
+        kind = "teams"
+    elif not config.TEAMS_ENABLED:
+        raise ValueError(
+            tr(
+                "슬랙 Incoming Webhook 주소가 아닙니다. "
+                "https://hooks.slack.com/services/... 형식의 주소를 넣으세요.",
+                "That is not a Slack Incoming Webhook URL. "
+                "Use an address like https://hooks.slack.com/services/...",
+            )
+        )
+    else:
+        raise ValueError(
+            tr(
+                "Slack Incoming Webhook 또는 Teams Workflows 웹훅 주소가 아닙니다. "
+                "https://hooks.slack.com/services/... 또는 Teams Workflows에서 복사한 주소를 넣으세요.",
+                "That is not a Slack Incoming Webhook or Teams Workflows webhook URL. "
+                "Use https://hooks.slack.com/services/... or the URL copied from Teams Workflows.",
+            )
+        )
+    return _public(db.add_slack_channel(cleaned_name, cleaned_url, kind))
 
 
-def _resolve(channel_id: int | None) -> tuple[str, str]:
-    """(채널 이름, 웹훅 주소). 없으면 LookupError, 설정이 비거나 틀리면 ValueError."""
+def _resolve(channel_id: int | None) -> tuple[str, str, str]:
+    """(채널 이름, 웹훅 주소, 종류 'slack'|'teams'). 없으면 LookupError, 설정이 비거나 틀리면 ValueError."""
     if channel_id is None:
         if not config.SLACK_WEBHOOK_URL:
             raise ValueError(
@@ -220,7 +272,7 @@ def _resolve(channel_id: int | None) -> tuple[str, str]:
                 )
             )
         try:
-            return tr("기본 채널", "Default channel"), validate_webhook(config.SLACK_WEBHOOK_URL)
+            return tr("기본 채널", "Default channel"), validate_webhook(config.SLACK_WEBHOOK_URL), "slack"
         except ValueError as exc:
             raise ValueError(
                 tr(
@@ -232,11 +284,20 @@ def _resolve(channel_id: int | None) -> tuple[str, str]:
     if not channel:
         raise LookupError(
             tr(
-                "선택한 슬랙 채널이 없습니다. 목록을 새로고침하세요.",
-                "That Slack channel no longer exists. Refresh the list.",
+                "선택한 채널이 없습니다. 목록을 새로고침하세요.",
+                "That channel no longer exists. Refresh the list.",
             )
         )
-    return str(channel["name"]), validate_webhook(str(channel["webhook_url"]))
+    if _kind(channel) == "teams":
+        if not config.TEAMS_ENABLED:
+            raise LookupError(
+                tr(
+                    "Teams 채널은 꺼져 있습니다 (TEAMS_ENABLED=false).",
+                    "Teams channels are turned off (TEAMS_ENABLED=false).",
+                )
+            )
+        return str(channel["name"]), teams_export.validate_webhook(str(channel["webhook_url"])), "teams"
+    return str(channel["name"]), validate_webhook(str(channel["webhook_url"])), "slack"
 
 
 MAX_TEXT_CHARS = 3000
@@ -290,21 +351,28 @@ def post_text(text: str, channel_id: int | None = None) -> dict[str, Any]:
                 f"The message is too long (max {MAX_TEXT_CHARS} characters).",
             )
         )
-    channel_name, webhook = _resolve(channel_id)
-    _send(webhook, escape_mrkdwn(cleaned))
-    return {"ok": True, "channel": channel_name, "text": cleaned}
+    channel_name, webhook, kind = _resolve(channel_id)
+    if kind == "teams":
+        teams_export.send(webhook, teams_export.text_card(cleaned))
+    else:
+        _send(webhook, escape_mrkdwn(cleaned))
+    return {"ok": True, "channel": channel_name, "kind": kind, "text": cleaned}
 
 
 def post_meeting(meeting_id: int, channel_id: int | None = None) -> dict[str, Any]:
-    """회의 한 건을 고른 채널(없으면 .env 기본 채널)의 웹훅으로 보냅니다."""
+    """회의 한 건을 고른 채널(없으면 .env 기본 채널)의 웹훅으로 보냅니다. Teams 채널이면 카드로."""
     meeting = db.get_meeting(meeting_id)
     if not meeting:
         raise ValueError(tr("회의를 찾을 수 없습니다.", "Meeting not found."))
-    channel_name, webhook = _resolve(channel_id)
-    _send(webhook, format_meeting_message(meeting))
+    channel_name, webhook, kind = _resolve(channel_id)
+    if kind == "teams":
+        teams_export.send(webhook, teams_export.meeting_card(build_meeting_message(meeting)))
+    else:
+        _send(webhook, format_meeting_message(meeting))
     return {
         "ok": True,
         "meeting_id": meeting_id,
         "title": meeting.get("title") or "",
         "channel": channel_name,
+        "kind": kind,
     }

@@ -13,19 +13,24 @@ import {
   type LangPref,
   type ThemePref,
 } from "../prefs";
-import { rememberChannel } from "../slackChannels";
+import { channelKind, rememberChannel } from "../slackChannels";
+import { useAuth } from "../auth";
 import { SpeakersPage } from "./SpeakersPage";
-import type { EmailRecipientList, SlackChannel, SpeakerProfile } from "../types";
+import type { SlackChannel, SpeakerProfile } from "../types";
 
 // Settings, one part at a time, picked from the left menu:
 //   Webhooks: the channels meeting summaries and messages are posted to (Slack incoming
-//             webhooks). The backend never returns webhook URLs; only their masked tail is shown.
+//             webhooks and Teams Workflows webhooks, one list; the server tells them apart by URL).
+//             The backend never returns webhook URLs; only their masked tail is shown.
 //   Profile:  your name and which saved speaker is you (this browser only).
 //   Speakers: people saved once with their voice, to pick in any new meeting (server DB).
 //   Theme:    system / light / dark (this browser only).
-//   Language: the language summaries, chatbot answers and Slack messages are written in.
+//   Language: the language summaries, chatbot answers and Slack/Teams messages are written in.
 
-const WEBHOOK_RE = /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/;
+const SLACK_WEBHOOK_RE = /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/;
+// Rough first check only; the server checks Teams URLs fully (host, path, sig) before saving.
+const TEAMS_WEBHOOK_RE =
+  /^https:\/\/[A-Za-z0-9.-]+\.(logic\.azure\.com|environment\.api\.powerplatform\.com)(:443)?\/(powerautomate\/automations\/direct\/)?workflows\/[A-Za-z0-9-]+\/triggers\/manual\/paths\/invoke\/?\?\S*sig=\S+$/;
 
 // label and desc head the page (big title and the line under it) while that part is open.
 export const SETTINGS_SECTIONS = [
@@ -36,16 +41,10 @@ export const SETTINGS_SECTIONS = [
     desc: "Where meeting summaries (/slack) and messages (/message) are posted. Pick which ones to send to from + in the chat or Send to Slack on the summary.",
   },
   {
-    id: "email",
-    label: "Email",
-    icon: "mail",
-    desc: "People meeting notes can be emailed to, and the mail server they are sent from. Send from Send by Email on the summary.",
-  },
-  {
     id: "profile",
     label: "Profile",
     icon: "user",
-    desc: "Your name and your saved voice, kept in this browser. Your voice is picked for you when you create a new meeting.",
+    desc: "Your name, password and saved voice. Your saved voice (kept in this browser) is picked for you when you create a new meeting.",
   },
   {
     id: "speakers",
@@ -121,9 +120,6 @@ export function SettingsPage({ section, rev, onUpdated, onSelect }: Props) {
       <div hidden={section !== "webhooks"}>
         <MessageChannels onUpdated={onUpdated} />
       </div>
-      <div hidden={section !== "email"}>
-        <EmailSettings rev={rev} onUpdated={onUpdated} />
-      </div>
       <div hidden={section !== "profile"}>
         <ProfileSettings rev={rev} onOpenSpeakers={() => onSelect("speakers")} />
       </div>
@@ -143,11 +139,12 @@ export function SettingsPage({ section, rev, onUpdated, onSelect }: Props) {
 /* ---------- Profile ---------- */
 
 function ProfileSettings({ rev, onOpenSpeakers }: { rev: number; onOpenSpeakers: () => void }) {
-  const [initial] = useState(getProfile);
-  const [name, setName] = useState(initial.name);
-  const [speakerId, setSpeakerId] = useState<number | null>(initial.speakerId);
+  const { user, setUser } = useAuth();
+  const [name, setName] = useState(user.display_name);
+  const [speakerId, setSpeakerId] = useState<number | null>(() => getProfile().speakerId);
   const [speakers, setSpeakers] = useState<SpeakerProfile[] | null>(null);
   const [status, setStatus] = useState<StatusMsg | null>(null);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     api
@@ -156,55 +153,124 @@ function ProfileSettings({ rev, onOpenSpeakers }: { rev: number; onOpenSpeakers:
       .catch(() => setSpeakers([]));
   }, [rev]);
 
-  function save(e: React.FormEvent) {
+  async function save(e: React.FormEvent) {
     e.preventDefault();
     const clean = name.trim().replace(/\s+/g, " ");
-    setProfile({ name: clean, speakerId });
-    setName(clean);
-    setStatus(ok("Saved your profile."));
+    if (!clean) return setStatus(fail("Enter your name."));
+    setSaving(true);
+    try {
+      if (clean !== user.display_name) setUser((await api.updateMe(clean)).user);
+      setProfile({ ...getProfile(), speakerId });
+      setName(clean);
+      setStatus(ok("Saved your profile."));
+    } catch (err) {
+      setStatus(fail(`Could not save: ${errorMessage(err)}`));
+    } finally {
+      setSaving(false);
+    }
   }
 
   const missing = speakerId != null && speakers != null && !speakers.some((s) => s.id === speakerId);
 
   return (
-    <Section>
-      <form className="stack settings-form" onSubmit={save}>
-        <label>
-          {"Your name"}
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={"e.g. Lucas Kim"}
-            maxLength={50}
-            autoComplete="name"
-          />
-        </label>
-        <label>
-          {"Your saved voice"}
-          <select
-            value={speakerId == null ? "" : String(speakerId)}
-            onChange={(e) => setSpeakerId(e.target.value ? Number(e.target.value) : null)}
-          >
-            <option value="">{"None"}</option>
-            {(speakers ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {`${s.name} (${s.speaker_key})`}
-              </option>
-            ))}
-            {missing && <option value={String(speakerId)}>{"(deleted speaker)"}</option>}
-          </select>
-        </label>
-        {speakers?.length === 0 && (
-          <p className="muted small">
-            {"No saved speakers yet. "}
-            <button type="button" className="link-btn" onClick={onOpenSpeakers}>
-              {"Save your voice in Speakers"}
+    <>
+      <Section>
+        <form className="stack settings-form" onSubmit={save}>
+          <p className="muted">{`Logged in as ${user.username}${user.is_site_admin ? " (admin)" : ""}.`}</p>
+          <label>
+            {"Your name"}
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={"e.g. Lucas Kim"}
+              maxLength={50}
+              autoComplete="name"
+            />
+          </label>
+          <label>
+            {"Your saved voice"}
+            <select
+              value={speakerId == null ? "" : String(speakerId)}
+              onChange={(e) => setSpeakerId(e.target.value ? Number(e.target.value) : null)}
+            >
+              <option value="">{"None"}</option>
+              {(speakers ?? []).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {`${s.name} (${s.speaker_key})`}
+                </option>
+              ))}
+              {missing && <option value={String(speakerId)}>{"(deleted speaker)"}</option>}
+            </select>
+          </label>
+          {speakers?.length === 0 && (
+            <p className="muted small">
+              {"No saved speakers yet. "}
+              <button type="button" className="link-btn" onClick={onOpenSpeakers}>
+                {"Save your voice in Speakers"}
+              </button>
+              {", then pick it here."}
+            </p>
+          )}
+          <div>
+            <button type="submit" disabled={saving}>
+              {"Save profile"}
             </button>
-            {", then pick it here."}
-          </p>
-        )}
+          </div>
+          <Status msg={status} />
+        </form>
+      </Section>
+      <PasswordSettings />
+    </>
+  );
+}
+
+function PasswordSettings() {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<StatusMsg | null>(null);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (next.length < 8) return setStatus(fail("Use at least 8 characters for the new password."));
+    if (next !== again) return setStatus(fail("The two new passwords do not match."));
+    setBusy(true);
+    try {
+      await api.changePassword(current, next);
+      setCurrent("");
+      setNext("");
+      setAgain("");
+      setStatus(ok("Password changed. Other devices were logged out."));
+    } catch (err) {
+      setStatus(fail(`Could not change the password: ${errorMessage(err)}`));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section title={"Change Password"}>
+      <form className="stack settings-form" onSubmit={submit}>
+        <label>
+          {"Current password"}
+          {/* "new-password", not "current-password": browsers ignore "off" on password fields and would
+              otherwise fill in the saved login password here. The user must type it themselves. */}
+          <input type="password" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="new-password" />
+
+        </label>
+        <label>
+          {"Create new password (8+ characters)"}
+          <input type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" />
+        </label>
+        <label>
+          {"Confirm new password"}
+          <input type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" />
+        </label>
         <div>
-          <button type="submit">{"Save profile"}</button>
+          <button type="submit" disabled={busy || !current || !next}>
+            {"Change password"}
+          </button>
         </div>
         <Status msg={status} />
       </form>
@@ -285,153 +351,13 @@ function LanguageSettings() {
   );
 }
 
-/* ---------- Email ---------- */
-
-const EMAIL_RE = /^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/;
-
-function EmailSettings({ rev, onUpdated }: { rev: number; onUpdated: () => void }) {
-  const [data, setData] = useState<EmailRecipientList | null>(null);
-  const [name, setName] = useState("");
-  const [address, setAddress] = useState("");
-  const [confirmId, setConfirmId] = useState<number | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState<StatusMsg | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      setData(await api.listEmailRecipients());
-    } catch (err) {
-      setStatus(fail(`Could not load the recipients: ${errorMessage(err)}`));
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load, rev]);
-
-  async function add(e: React.FormEvent) {
-    e.preventDefault();
-    const clean = address.trim();
-    if (!EMAIL_RE.test(clean)) return setStatus(fail("Enter an email address like name@example.com."));
-    setSaving(true);
-    try {
-      const r = await api.addEmailRecipient(name.trim(), clean);
-      setName("");
-      setAddress("");
-      await load();
-      onUpdated();
-      setStatus(ok(`Saved ${r.name || r.address}.`));
-    } catch (err) {
-      setStatus(fail(`Could not save: ${errorMessage(err)}`));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function remove(id: number, label: string) {
-    setConfirmId(null);
-    try {
-      await api.deleteEmailRecipient(id);
-      await load();
-      onUpdated();
-      setStatus(ok(`Removed ${label}.`));
-    } catch (err) {
-      setStatus(fail(`Could not remove: ${errorMessage(err)}`));
-    }
-  }
-
-  const recipients = data?.recipients ?? [];
-  return (
-    <Section>
-      <h3 className="settings-subhead">{"Mail server"}</h3>
-      {data &&
-        (data.configured ? (
-          <p className="muted">{`Sending from ${data.sender} through ${data.host}.`}</p>
-        ) : (
-          <div className="stack-tight">
-            <p className="muted">
-              {"Not set up yet. Put these in .env (the password stays there and is never shown here), then restart the backend:"}
-            </p>
-            <pre className="env-sample">
-              {`SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_SECURITY=starttls
-SMTP_USER=you@example.com
-SMTP_PASSWORD=your-app-password
-SMTP_FROM=Meeting Recap <you@example.com>`}
-            </pre>
-            <p className="muted small">{"Gmail needs an app password (Google Account ▸ Security ▸ App passwords), not your normal password."}</p>
-          </div>
-        ))}
-
-      <h3 className="settings-subhead settings-subhead-gap">{"Recipients"}</h3>
-      {data && recipients.length === 0 && <p className="muted">{"No one saved yet. You can still type addresses when sending."}</p>}
-      {recipients.length > 0 && (
-        <ul className="channel-list">
-          {recipients.map((r) => (
-            <li key={r.id}>
-              <strong>{r.name || r.address}</strong>
-              {r.name && <code className="muted">{r.address}</code>}
-              {!data?.editable ? null : confirmId === r.id ? (
-                <span className="channel-actions">
-                  <button className="danger" onClick={() => remove(r.id, r.name || r.address)}>
-                    {"Yes, remove"}
-                  </button>
-                  <button className="secondary" onClick={() => setConfirmId(null)}>
-                    {"Cancel"}
-                  </button>
-                </span>
-              ) : (
-                <span className="channel-actions">
-                  <button className="danger-outline" onClick={() => setConfirmId(r.id)}>
-                    {"Remove"}
-                  </button>
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {data?.editable ? (
-        <form className="stack settings-form" onSubmit={add}>
-          <h4>{"Add Recipient"}</h4>
-          <label>
-            {"Name (optional)"}
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={"e.g. Jack Kim"} maxLength={50} />
-          </label>
-          <label>
-            {"Email address"}
-            <input
-              type="email"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder={"name@example.com"}
-              maxLength={254}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </label>
-          <div>
-            <button type="submit" disabled={saving}>
-              {"Save recipient"}
-            </button>
-          </div>
-        </form>
-      ) : (
-        data && (
-          <p className="muted small">{"Adding and removing recipients from the web is turned off on this server (EMAIL_WEB_RECIPIENTS=false)."}</p>
-        )
-      )}
-      <Status msg={status} />
-    </Section>
-  );
-}
-
 /* ---------- Webhooks ---------- */
 
 function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
   const [channels, setChannels] = useState<SlackChannel[]>([]);
   const [editable, setEditable] = useState(false);
+  // Teams is off unless the server turns it on (TEAMS_ENABLED); then the form also takes Teams URLs.
+  const [teams, setTeams] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -444,6 +370,7 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
       const res = await api.listSlackChannels();
       setChannels(res.channels);
       setEditable(res.editable);
+      setTeams(Boolean(res.teams));
     } catch (err) {
       setStatus(fail(`Could not load the channels: ${errorMessage(err)}`));
     } finally {
@@ -460,8 +387,14 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
     const cleanName = name.trim().replace(/^#/, "").trim();
     const cleanUrl = url.trim();
     if (!cleanName) return setStatus(fail("Enter a channel name."));
-    if (!WEBHOOK_RE.test(cleanUrl)) {
-      return setStatus(fail("Enter a webhook URL like https://hooks.slack.com/services/..."));
+    if (!SLACK_WEBHOOK_RE.test(cleanUrl) && !(teams && TEAMS_WEBHOOK_RE.test(cleanUrl))) {
+      return setStatus(
+        fail(
+          teams
+            ? "Enter a Slack webhook URL (https://hooks.slack.com/services/...) or a Teams Workflows webhook URL."
+            : "Enter a webhook URL like https://hooks.slack.com/services/...",
+        ),
+      );
     }
     setSaving(true);
     try {
@@ -471,7 +404,8 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
       setUrl("");
       await load();
       onUpdated();
-      setStatus(ok(`Added #${created.name}. It is checked for sending in the chat.`));
+      const kind = teams ? ` (${channelKind(created)})` : "";
+      setStatus(ok(`Added #${created.name}${kind}. It is checked for sending in the chat.`));
     } catch (err) {
       setStatus(fail(`Could not add the channel: ${errorMessage(err)}`));
     } finally {
@@ -494,11 +428,13 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
 
   return (
     <Section>
-      <h3 className="settings-subhead">{"Slack"}</h3>
+      <h3 className="settings-subhead">{teams ? "Channels" : "Slack"}</h3>
       {loaded && channels.length === 0 && (
         <p className="muted">
           {editable
-            ? "No channel yet. Add a Slack incoming webhook below."
+            ? teams
+              ? "No channel yet. Add a Slack or Teams webhook below."
+              : "No channel yet. Add a Slack incoming webhook below."
             : "No channel yet. An admin needs to set SLACK_WEBHOOK_URL in .env."}
         </p>
       )}
@@ -507,6 +443,7 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
           {channels.map((c) => (
             <li key={c.id ?? "default"}>
               <strong>{c.default ? c.name : `#${c.name}`}</strong>
+              {teams && <span className="badge channel-kind">{channelKind(c)}</span>}
               <code className="muted">{c.masked}</code>
               {c.default ? (
                 <span className="muted small">{"From .env (SLACK_WEBHOOK_URL) — change it there"}</span>
@@ -533,20 +470,34 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
 
       {editable ? (
         <form className="stack settings-form" onSubmit={add}>
-          <h4>{"Add Slack Channel"}</h4>
+          <h4>{teams ? "Add Channel" : "Add Slack Channel"}</h4>
           <label>
             {"Channel name"}
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={"e.g. team-dev"} maxLength={50} />
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={"e.g. team-dev"}
+              maxLength={50}
+              autoComplete="off"
+              data-1p-ignore
+              data-lpignore="true"
+            />
           </label>
           <label>
             {"Webhook URL"}
+            {/* A plain text field drawn as dots (.masked-input), not type="password": a password field
+                makes the browser treat this form as a login and fill in the saved username/password. */}
             <input
-              type="password"
+              type="text"
+              className="masked-input"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://hooks.slack.com/services/..."
+              placeholder={teams ? "Slack or Teams webhook URL" : "https://hooks.slack.com/services/..."}
               autoComplete="off"
+              autoCapitalize="none"
               spellCheck={false}
+              data-1p-ignore
+              data-lpignore="true"
             />
           </label>
           <div>
@@ -554,9 +505,17 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
               {"Add channel"}
             </button>
           </div>
-          <p className="muted small">
-            {"To get a webhook: api.slack.com/apps → pick an app (or Create New App) → turn on Incoming Webhooks → Add New Webhook to Workspace → choose a channel. Treat the URL like a password; after saving, only its last 4 characters are shown."}
-          </p>
+          <div className="muted small webhook-help">
+            <p>
+              {"Slack: api.slack.com/apps → pick an app (or Create New App) → turn on Incoming Webhooks → Add New Webhook to Workspace → choose a channel."}
+            </p>
+            {teams && (
+              <p>
+                {"Teams: in the channel, ⋯ → Workflows → “Post to a channel when a webhook request is received” → finish the steps → copy the URL."}
+              </p>
+            )}
+            <p>{"Treat the URL like a password; after saving, only its last 4 characters are shown."}</p>
+          </div>
         </form>
       ) : (
         loaded && (

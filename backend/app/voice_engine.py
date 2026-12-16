@@ -82,12 +82,15 @@ def get_embedder():
             )
 
             print(f"[voice] loading speaker embedding: {config.SPEAKER_EMBEDDING_MODEL}")
+            # GPU when available: about 1.3 s per utterance on CPU, a few tens of ms on the GPU
+            # (measured 2026-12-02). The model is small (ResNet34), so it fits next to Whisper.
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
             _embedder = PretrainedSpeakerEmbedding(
                 config.SPEAKER_EMBEDDING_MODEL,
-                device=torch.device("cpu"),
+                device=device,
                 token=config.HF_TOKEN or None,
             )
-            print("[voice] speaker embedding ready")
+            print(f"[voice] speaker embedding ready on {device}")
     return _embedder
 
 
@@ -445,7 +448,51 @@ def delete_profile(profile_id: int) -> bool:
     return True
 
 
+# ── Final captions before interim ones ──
+# Interim captions (transcribe_partial) and final ones (transcribe_live) share the GPU through
+# _infer_lock, one at a time. While a final caption is waiting, interim requests return at once
+# with no text instead of queueing in front of it: a finished sentence matters more than a
+# preview of the next one (measured: interim work held finals back 1.5–2.5 s, and the backlog grew
+# when people spoke back to back).
+_finals_lock = threading.Lock()
+_finals_waiting = 0
+
+
+def finals_waiting() -> bool:
+    return _finals_waiting > 0
+
+
+class final_caption:
+    """`with final_caption():` marks a final caption as waiting or running (callers may enter it
+    early, e.g. when an utterance is queued, so interim work stops before the worker even starts)."""
+
+    def __enter__(self):
+        global _finals_waiting
+        with _finals_lock:
+            _finals_waiting += 1
+        return self
+
+    def __exit__(self, *exc):
+        global _finals_waiting
+        with _finals_lock:
+            _finals_waiting -= 1
+        return False
+
+
+# Interim speaker guess: a voice print for every interim caption cost as much as the caption
+# itself. Per meeting, remember the guess and redo it only when the utterance has doubled in length
+# (1 s, 2 s, 4 s, 8 s …). A shorter clip than last time means a new utterance started.
+_partial_speaker: dict[int, tuple[int, str | None, float | None]] = {}
+
+
 def transcribe_live(
+    meeting_id: int, wav: np.ndarray, require_ready: bool = True, timestamp: str | None = None
+) -> dict[str, Any]:
+    with final_caption():
+        return _transcribe_live(meeting_id, wav, require_ready, timestamp)
+
+
+def _transcribe_live(
     meeting_id: int, wav: np.ndarray, require_ready: bool = True, timestamp: str | None = None
 ) -> dict[str, Any]:
     """require_ready=False: 장치 재생음 녹음(강의·통화). 등록되지 않은 화자는 미확인으로 남깁니다.
@@ -516,16 +563,24 @@ def transcribe_partial(meeting_id: int, wav: np.ndarray, require_ready: bool = T
                 "Enroll every participant's voice before starting the live meeting.",
             )
         )
+    busy = {"text": "", "speaker": None, "score": None, "busy": True}
+    if finals_waiting():
+        return busy  # a finished sentence is waiting for the GPU; it goes first
     if not _has_speech(wav):
         return {"text": "", "speaker": None, "score": None}
-    speaker: str | None = None
-    score: float | None = None
-    if _as_float(wav).size >= 16000:  # 1초 이상일 때만 화자를 추정합니다
+    size = _as_float(wav).size
+    done_at, speaker, score = _partial_speaker.get(meeting_id, (0, None, None))
+    if size < done_at:  # a new utterance: forget the last guess
+        done_at, speaker, score = 0, None, None
+    if size >= 16000 and size >= 2 * done_at:  # 1초 이상일 때만, 길이가 두 배가 될 때마다 다시 추정
         try:
             speaker, best = assign_speaker(meeting_id, wav, allow_new=False)
             score = round(best, 3)
         except ValueError:
             speaker = None
+        _partial_speaker[meeting_id] = (size, speaker, score)
+    if finals_waiting():
+        return busy
     return {"text": transcribe(wav), "speaker": speaker, "score": score}
 
 

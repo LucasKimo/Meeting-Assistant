@@ -4,6 +4,7 @@ import type { SlackChannel } from "./types";
 // Turns a plain sentence that asks to post to Slack into the matching slash command, e.g.
 //   send meeting "Test" result to #미팅 channel   ->  /slack Test to 미팅
 //   Test 회의 결과 미팅 채널에 보내줘            ->  /slack Test to 미팅
+//   (팀즈/teams words count only while a Teams channel is listed, i.e. TEAMS_ENABLED is on.)
 //   개발 채널에 '배포 끝났어요' 보내줘           ->  /message #개발 배포 끝났어요
 //   send hello everyone to all channels          ->  /message #미팅 #개발 hello everyone
 // It never sends anything itself; the chat runs the returned command right away (no confirm step).
@@ -11,6 +12,7 @@ import type { SlackChannel } from "./types";
 
 const SEND = /(보내|전송|공유|올려|올리|\bsend\b|\bpost\b|\bshare\b)/i;
 const TARGET = /(슬랙|slack|채널|channel)/i;
+const TARGET_TEAMS = /(팀즈|teams)/i;
 const ALL = /(?:모든|전체|전부|모두)\s*(?:슬랙\s*)?(?:채널|channel)s?|(?:채널|channel)s?\s*(?:전부|모두)|\ball\s+(?:the\s+)?(?:slack\s+)?channels?\b|\bevery\s+channel\b/i;
 const DEFAULT = /기본\s*(?:슬랙\s*)?(?:채널|channel)|\bdefault\s+channel\b/i;
 const QUOTED = /["“”'‘’「『]([^"“”'‘’」』]+)["“”'‘’」』]/;
@@ -59,7 +61,7 @@ function findMeeting(text: string, meetings: MeetingRef[]): MeetingRef | undefin
 }
 
 /** What is left after removing the command words: the message to post. */
-function leftover(text: string, named: SlackChannel[]): string {
+function leftover(text: string, named: SlackChannel[], teams: boolean): string {
   const M = "\u0001";
   let s = ` ${text} `.replace(new RegExp(ALL.source, "gi"), M).replace(new RegExp(DEFAULT.source, "gi"), M);
   for (const c of named) {
@@ -68,6 +70,7 @@ function leftover(text: string, named: SlackChannel[]): string {
   }
   return s
     .replace(/(슬랙|slack|채널|channel)s?(에다가|에다|에게|한테|으로|로|에)?/gi, M)
+    .replace(teams ? /(팀즈|teams)(에다가|에다|에게|한테|으로|로|에)?/gi : /(?!)/g, M)
     .replace(new RegExp(String.raw`\b(?:to|into|on|in)\s+(?:(?:the|our|my|a)\s+)?(?=${M})`, "gi"), " ")
     .replace(new RegExp(String.raw`(?:\b(?:the|our|my|a)\s+)+(?=${M})`, "gi"), " ")
     .replaceAll(M, " ")
@@ -94,7 +97,10 @@ export function suggestSlash(input: string, channels: SlackChannel[], meetings: 
   const all = ALL.test(where);
   const useDefault = !all && DEFAULT.test(where);
   const named = all ? [] : namedChannels(where, channels);
-  if (!all && !useDefault && named.length === 0 && !TARGET.test(where)) return null;
+  const teams = channels.some((c) => c.kind === "teams");
+  if (!all && !useDefault && named.length === 0 && !TARGET.test(where) && !(teams && TARGET_TEAMS.test(where))) {
+    return null;
+  }
   const to = channelArg(all, useDefault, named);
 
   // Quoted text that is a meeting title means that meeting ("send meeting "Test" result").
@@ -107,7 +113,7 @@ export function suggestSlash(input: string, channels: SlackChannel[], meetings: 
     return ["/slack", title, to ? `to ${to}` : ""].filter(Boolean).join(" ");
   }
 
-  const body = quoted && !quotedMeeting ? quoted[1].trim() : leftover(text, named);
+  const body = quoted && !quotedMeeting ? quoted[1].trim() : leftover(text, named, teams);
   if (!body) return null;
   if (all) return `/message #all ${body}`;
   const tags = [...(useDefault ? ["#default"] : []), ...named.filter((c) => !/\s/.test(c.name)).map((c) => `#${c.name}`)];

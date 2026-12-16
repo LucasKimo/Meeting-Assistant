@@ -397,6 +397,12 @@ def write_manifest(folder: Path, data: dict[str, Any]) -> None:
 # ── 녹음 세션 ─────────────────────────────────────────────────
 
 
+def voice_engine_final_caption():
+    from backend.app import voice_engine
+
+    return voice_engine.final_caption()
+
+
 class CaptureSession:
     def __init__(self, meeting_id: int, device_index: int, mic_index: int | None = None) -> None:
         self.meeting_id = meeting_id
@@ -659,7 +665,11 @@ class CaptureSession:
             interim = self.interim
             self.utt_no += 1
             self.interim = None
-        self.queue.put((seg, audio, interim))
+        # Count it as a waiting final caption right away, so interim work stops before the
+        # worker picks it up (voice_engine.final_caption).
+        mark = voice_engine_final_caption()
+        mark.__enter__()
+        self.queue.put((seg, audio, interim, mark))
 
     # ---- live transcription (Whisper + speaker match) ----
 
@@ -670,7 +680,7 @@ class CaptureSession:
             item = self.queue.get()
             if item is None:
                 return
-            seg, audio, _interim = item
+            seg, audio, _interim, mark = item
             when = (self.started_wall + timedelta(seconds=seg["start_sec"])).strftime("%Y-%m-%d %H:%M:%S")
             try:
                 if seg["idx"] in config.CAPTURE_TEST_FAIL_LIVE:
@@ -690,6 +700,7 @@ class CaptureSession:
             except Exception as exc:  # noqa: BLE001  the audio is already saved; final ASR will retry
                 print(f"[capture] live transcription failed for segment {seg['idx']}: {exc}")
                 live = {"status": "failed", "error": str(exc)[:200]}
+            mark.__exit__(None, None, None)
             with self.lock:
                 seg["live"] = live
                 self.pending -= 1
@@ -709,6 +720,8 @@ class CaptureSession:
             if req is None:
                 continue
             utt, audio = req
+            if self.pending > 0:
+                continue  # finished sentences are waiting; they go first
             try:
                 res = voice_engine.transcribe_partial(self.meeting_id, audio, require_ready=False)
                 if utt == self.utt_no and res.get("text"):

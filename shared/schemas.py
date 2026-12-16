@@ -87,21 +87,11 @@ class TranscribeResponse(BaseModel):
 
 class SlackChannelCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=50)
-    webhook_url: str = Field(..., min_length=1, max_length=300)
+    webhook_url: str = Field(..., min_length=1, max_length=1000)  # Teams Workflows 주소는 길어서 넉넉히
 
 
 class SlackSendRequest(BaseModel):
     channel_id: Optional[int] = None  # None이면 .env의 기본 채널
-
-
-class EmailRecipientCreate(BaseModel):
-    name: str = Field("", max_length=50)
-    address: str = Field(..., min_length=3, max_length=254)
-
-
-class EmailSendRequest(BaseModel):
-    recipient_ids: list[int] = Field(default_factory=list, max_length=100)  # Settings ▸ Email에 저장한 사람
-    addresses: list[str] = Field(default_factory=list, max_length=100)  # 이번에만 직접 적은 주소
 
 
 class SlackMessageRequest(BaseModel):
