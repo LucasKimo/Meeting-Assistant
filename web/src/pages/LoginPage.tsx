@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
+import { ClearablePassword } from "../components/ClearablePassword";
 import { BrandMark, Icon } from "../components/Icon";
-import { Status, fail, type StatusMsg } from "../components/Status";
+import { Status, fail, ok, type StatusMsg } from "../components/Status";
 import type { AuthUser } from "../types";
 
 // Shown instead of the app until someone logs in. "Create an account" switches to the sign-up
@@ -9,6 +10,8 @@ import type { AuthUser } from "../types";
 // (SIGNUP_CODE). The first account still comes from ADMIN_USERNAME / ADMIN_PASSWORD in .env.
 
 const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$/;
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const RESEND_GAP = 60; // seconds; matches auth_store.RESEND_GAP
 
 interface Props {
   expired: boolean;
@@ -62,10 +65,17 @@ function LoginForm({ expired, onLoggedIn, onSignup }: Props & { onSignup?: () =>
   const [status, setStatus] = useState<StatusMsg | null>(
     expired ? fail("Your session ended. Log in again.") : null,
   );
+  // After a submit with blanks: each field still empty gets a red border (gone as soon as it is filled).
+  const [flagEmpty, setFlagEmpty] = useState(false);
+  const red = (empty: boolean) => (flagEmpty && empty ? true : undefined);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!username.trim() || !password) return setStatus(fail("Enter your username and password."));
+    if (!username.trim() || !password) {
+      setFlagEmpty(true);
+      return setStatus(fail("Enter your username or email and your password."));
+    }
+    setFlagEmpty(false);
     setBusy(true);
     setStatus(null);
     try {
@@ -86,7 +96,7 @@ function LoginForm({ expired, onLoggedIn, onSignup }: Props & { onSignup?: () =>
         {"Log In"}
       </h1>
       <label>
-        {"Username"}
+        {"Username or email"}
         <input
           value={username}
           onChange={(e) => setUsername(e.target.value)}
@@ -94,7 +104,8 @@ function LoginForm({ expired, onLoggedIn, onSignup }: Props & { onSignup?: () =>
           autoCapitalize="none"
           spellCheck={false}
           autoFocus
-          maxLength={64}
+          maxLength={254}
+          aria-invalid={red(!username.trim())}
         />
       </label>
       <div className="field">
@@ -109,6 +120,7 @@ function LoginForm({ expired, onLoggedIn, onSignup }: Props & { onSignup?: () =>
             autoCapitalize="none"
             spellCheck={false}
             maxLength={256}
+            aria-invalid={red(!password)}
           />
           <button
             type="button"
@@ -151,29 +163,59 @@ function SignupForm({
   onLoggedIn: (u: AuthUser) => void;
   onLogin: () => void;
 }) {
-  const [name, setName] = useState("");
   const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<StatusMsg | null>(null);
+  // Set once the form is sent: the server mailed a code to this address.
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  // After a submit with blanks: every field still empty gets a red border (gone as soon as it is filled).
+  const [flagEmpty, setFlagEmpty] = useState(false);
+  const empty = {
+    username: !username.trim(),
+    email: !email.trim(),
+    password: !password,
+    again: !again,
+    code: codeRequired && !code.trim(),
+  };
+  const red = (field: keyof typeof empty) => (flagEmpty && empty[field] ? true : undefined);
+
+  if (sentTo) {
+    return (
+      <VerifyEmail
+        email={sentTo}
+        onLoggedIn={onLoggedIn}
+        onBack={() => {
+          setSentTo(null);
+          setStatus(null);
+        }}
+      />
+    );
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     const user = username.trim();
-    if (!name.trim()) return setStatus(fail("Enter your name."));
+    const mail = email.trim();
+    if (Object.values(empty).some(Boolean)) {
+      setFlagEmpty(true);
+      return setStatus(fail("Please fill out these fields"));
+    }
+    setFlagEmpty(false);
     if (!USERNAME_RE.test(user)) {
       return setStatus(fail("Use 3–32 letters, numbers, dots, underscores or dashes for the username."));
     }
+    if (!EMAIL_RE.test(mail)) return setStatus(fail("Enter a valid email address (e.g. name@example.com)."));
     if (password.length < 8) return setStatus(fail("Use at least 8 characters for the password."));
-    if (password !== again) return setStatus(fail("The two passwords do not match."));
-    if (codeRequired && !code.trim()) return setStatus(fail("Enter the sign-up code."));
+    if (password !== again) return setStatus(fail("Passwords do not match"));
     setBusy(true);
     setStatus(null);
     try {
-      const res = await api.signup(user, name.trim(), password, code.trim());
-      onLoggedIn(res.user);
+      const res = await api.signup(user, mail, password, code.trim());
+      setSentTo(res.email);
     } catch (err) {
       setStatus(fail(errorMessage(err)));
     } finally {
@@ -182,15 +224,13 @@ function SignupForm({
   }
 
   return (
-    <form className="login-card" onSubmit={submit} aria-labelledby="signup-title">
+    // noValidate: no browser popup for the email field ("include an '@'"); submit() checks it and
+    // shows our own message in the Status box like every other field.
+    <form className="login-card" onSubmit={submit} aria-labelledby="signup-title" noValidate>
       <Brand />
       <h1 id="signup-title" className="login-title">
         {"Create Account"}
       </h1>
-      <label>
-        {"Your name"}
-        <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" autoFocus maxLength={50} />
-      </label>
       <label>
         {"Username"}
         <input
@@ -199,31 +239,42 @@ function SignupForm({
           autoComplete="username"
           autoCapitalize="none"
           spellCheck={false}
+          autoFocus
           maxLength={32}
-          aria-describedby="signup-username-hint"
+          aria-invalid={red("username")}
         />
-        <span id="signup-username-hint" className="muted small">
-          {"3–32 letters, numbers, . _ -"}
-        </span>
+      </label>
+      <label>
+        {"Email"}
+        <input
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          autoComplete="email"
+          autoCapitalize="none"
+          spellCheck={false}
+          maxLength={254}
+          aria-invalid={red("email")}
+        />
       </label>
       <label>
         {"Password (8+ characters)"}
-        <input
-          type="password"
+        <ClearablePassword
           value={password}
-          onChange={(e) => setPassword(e.target.value)}
+          onChange={setPassword}
           autoComplete="new-password"
           maxLength={256}
+          aria-invalid={red("password")}
         />
       </label>
       <label>
-        {"Password again"}
-        <input
-          type="password"
+        {"Confirm password"}
+        <ClearablePassword
           value={again}
-          onChange={(e) => setAgain(e.target.value)}
+          onChange={setAgain}
           autoComplete="new-password"
           maxLength={256}
+          aria-invalid={red("again")}
         />
       </label>
       {codeRequired && (
@@ -236,6 +287,7 @@ function SignupForm({
             spellCheck={false}
             maxLength={200}
             aria-describedby="signup-code-hint"
+            aria-invalid={red("code")}
           />
           <span id="signup-code-hint" className="muted small">
             {"Ask whoever shared this app with you."}
@@ -243,13 +295,104 @@ function SignupForm({
         </label>
       )}
       <button type="submit" disabled={busy}>
-        {busy ? "Creating…" : "Create account"}
+        {busy ? "Sending code…" : "Create account"}
       </button>
       <Status msg={status} />
       <p className="muted small login-note">
         {"Already have an account? "}
         <button type="button" className="link-btn" onClick={onLogin}>
           {"Log in"}
+        </button>
+      </p>
+    </form>
+  );
+}
+
+// Step 2 of sign-up: type the 6-digit code from the email. The account exists only after this.
+function VerifyEmail({
+  email,
+  onLoggedIn,
+  onBack,
+}: {
+  email: string;
+  onLoggedIn: (u: AuthUser) => void;
+  onBack: () => void;
+}) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<StatusMsg | null>(null);
+  const [wait, setWait] = useState(RESEND_GAP);
+
+  useEffect(() => {
+    if (wait <= 0) return;
+    const t = window.setTimeout(() => setWait((w) => w - 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [wait]);
+
+  async function verify(e: React.FormEvent) {
+    e.preventDefault();
+    if (!/^\d{6}$/.test(code)) return setStatus(fail("Enter the 6-digit code from the email."));
+    setBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.verifySignup(email, code);
+      onLoggedIn(res.user);
+    } catch (err) {
+      setStatus(fail(errorMessage(err)));
+      setCode("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resend() {
+    setStatus(null);
+    try {
+      await api.resendSignup(email);
+      setCode("");
+      setWait(RESEND_GAP);
+      setStatus(ok("A new code is on its way."));
+    } catch (err) {
+      setStatus(fail(errorMessage(err)));
+    }
+  }
+
+  return (
+    <form className="login-card" onSubmit={verify} aria-labelledby="verify-title">
+      <Brand />
+      <h1 id="verify-title" className="login-title">
+        {"Check Your Email"}
+      </h1>
+      <p className="muted small">
+        {"We sent a 6-digit code to "}
+        <strong>{email}</strong>
+        {". It is valid for 10 minutes."}
+      </p>
+      <label>
+        {"Verification code"}
+        <input
+          className="code-input"
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          autoFocus
+          maxLength={6}
+          placeholder="000000"
+        />
+      </label>
+      <button type="submit" disabled={busy || code.length !== 6}>
+        {busy ? "Verifying…" : "Verify"}
+      </button>
+      <Status msg={status} />
+      <p className="muted small login-note">
+        {"No email? Check your spam folder, or "}
+        <button type="button" className="link-btn" onClick={resend} disabled={wait > 0}>
+          {wait > 0 ? `resend code (${wait}s)` : "resend code"}
+        </button>
+        {". "}
+        <button type="button" className="link-btn" onClick={onBack}>
+          {"Use a different email"}
         </button>
       </p>
     </form>

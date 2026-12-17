@@ -21,8 +21,8 @@ pip install -r requirements.txt
 
 copy .env.example .env
 # HF_TOKEN, 모델 경로를 .env에 설정
-# LLM은 기본으로 로컬 Ollama(gemma4:12b)를 씁니다: ollama pull gemma4:12b
-# OpenAI를 쓰려면 LLM_PROVIDER=openai, OPENAI_API_KEY=sk-...
+# LLM은 기본으로 OpenAI를 씁니다: .env에 OPENAI_API_KEY=sk-... (모델은 OPENAI_MODEL)
+# 로컬 Ollama를 쓰려면(선택, 느림) LLM_PROVIDER=ollama, OLLAMA_MODEL=gemma4:12b (ollama pull gemma4:12b)
 
 # 웹 프론트엔드 의존성 (Node.js 20+ 필요, 처음 한 번)
 cd web; npm install; cd ..

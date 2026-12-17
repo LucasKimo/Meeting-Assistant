@@ -4,11 +4,15 @@ import { MeetingView } from "../components/MeetingView";
 import { Icon } from "../components/Icon";
 import { Status, fail, type StatusMsg } from "../components/Status";
 import { Section } from "../components/Section";
+import { statusLabel } from "../meetingStatus";
 import type { Meeting } from "../types";
 
 // Tab 5: every meeting as a compact row (title + one-line explanation). The ▸ toggle opens the
 // full record (summary, decisions, action items, transcript). <details> keeps it keyboard- and
 // screen-reader-friendly without extra code.
+//
+// The list comes from the light list endpoint (no transcripts, just utterance_count); a row
+// fetches its full record only when it is opened.
 //
 // Sessions of a recurring meeting are not listed one by one at the top level: the recurring
 // meeting gets a single row, and opening it lists its sessions (each opens like any meeting).
@@ -23,9 +27,9 @@ function shortExplanation(m: Meeting): string {
     return first.length > SHORT_MAX ? `${first.slice(0, SHORT_MAX - 1).trimEnd()}…` : first;
   }
   if (m.agenda?.trim()) return m.agenda.trim();
-  const n = m.transcript?.length ?? 0;
+  const n = m.utterance_count ?? m.transcript?.length ?? 0;
   return n
-    ? `Not analyzed yet · ${n} utterances`
+    ? `Not summarized yet · ${n} utterances`
     : "No transcript yet";
 }
 
@@ -55,9 +59,32 @@ function buildRows(meetings: Meeting[]): Row[] {
   return rows;
 }
 
-function MeetingRow({ m, label }: { m: Meeting; label?: string }) {
+function MeetingRow({ m, label, rev }: { m: Meeting; label?: string; rev: number }) {
+  const [open, setOpen] = useState(false);
+  const [full, setFull] = useState<Meeting | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Something changed elsewhere (rev) or this meeting was saved again: drop the copy we hold.
+  useEffect(() => {
+    setFull(null);
+  }, [rev, m.updated_at]);
+
+  // Fetch the full record (transcript included) only while the row is open.
+  useEffect(() => {
+    if (!open || full) return;
+    let cancelled = false;
+    setError(null);
+    api
+      .getMeeting(m.id)
+      .then((r) => !cancelled && setFull(r))
+      .catch((err) => !cancelled && setError(errorMessage(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, [open, full, m.id]);
+
   return (
-    <details className="meeting-row">
+    <details className="meeting-row" onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
       <summary>
         <Icon name="chevron" className="chevron" />
         <span className="row-main">
@@ -67,18 +94,25 @@ function MeetingRow({ m, label }: { m: Meeting; label?: string }) {
           <span className="row-short">{shortExplanation(m)}</span>
         </span>
         <span className="row-meta">
-          <span className={`badge status-${m.status}`}>{m.status}</span>
+          <span className={`badge status-${m.status}`}>{statusLabel(m.status)}</span>
           <span className="muted small">
             {(m.created_at || "").slice(0, 10)} · {`${m.participants.length} people`}
           </span>
         </span>
       </summary>
-      <MeetingView meeting={m} />
+      {open &&
+        (full ? (
+          <MeetingView meeting={full} />
+        ) : error ? (
+          <p className="status status-error">{`Could not load this meeting: ${error}`}</p>
+        ) : (
+          <p className="muted">{"Loading…"}</p>
+        ))}
     </details>
   );
 }
 
-function SeriesRow({ name, sessions }: { name: string; sessions: Meeting[] }) {
+function SeriesRow({ name, sessions, rev }: { name: string; sessions: Meeting[]; rev: number }) {
   const latest = sessions[0];
   const count = sessions.length;
   return (
@@ -100,7 +134,7 @@ function SeriesRow({ name, sessions }: { name: string; sessions: Meeting[] }) {
       <ul className="meeting-list session-list">
         {sessions.map((m) => (
           <li key={m.id}>
-            <MeetingRow m={m} label={m.series ? `Session ${m.series.session_no}` : undefined} />
+            <MeetingRow m={m} label={m.series ? `Session ${m.series.session_no}` : undefined} rev={rev} />
           </li>
         ))}
       </ul>
@@ -109,14 +143,16 @@ function SeriesRow({ name, sessions }: { name: string; sessions: Meeting[] }) {
 }
 
 export function ListPage({ meetings, rev }: { meetings: Meeting[]; rev: number }) {
-  const [details, setDetails] = useState<Meeting[]>([]);
+  const [details, setDetails] = useState<Meeting[]>(meetings);
   const [status, setStatus] = useState<StatusMsg | null>(null);
 
-  // The list endpoint may return summary rows; fetch full records for display.
+  // One light request for the whole list (no transcripts), re-read when anything changes (rev),
+  // so a new summary or status shows here without reloading the page.
   useEffect(() => {
     let cancelled = false;
-    Promise.all(meetings.map((m) => api.getMeeting(m.id)))
-      .then((full) => !cancelled && setDetails(full))
+    api
+      .listMeetings()
+      .then((list) => !cancelled && setDetails(list))
       .catch(
         (err) =>
           !cancelled && setStatus(fail(`Could not load the list: ${errorMessage(err)}`)),
@@ -131,7 +167,7 @@ export function ListPage({ meetings, rev }: { meetings: Meeting[]; rev: number }
   const oneOff = rows.filter((r) => r.kind === "meeting").length;
   const series = rows.length - oneOff;
   const heading =
-    meetings.length === 1 ? "1 Meeting" : `${meetings.length} Meetings`;
+    details.length === 1 ? "1 Meeting" : `${details.length} Meetings`;
 
   return (
     <Section
@@ -146,16 +182,16 @@ export function ListPage({ meetings, rev }: { meetings: Meeting[]; rev: number }
       }
     >
       <Status msg={status} />
-      {meetings.length === 0 && <p className="muted">{"No meetings yet."}</p>}
+      {details.length === 0 && <p className="muted">{"No meetings yet."}</p>}
       <ul className="meeting-list">
         {rows.map((r) =>
           r.kind === "meeting" ? (
             <li key={`m-${r.meeting.id}`}>
-              <MeetingRow m={r.meeting} />
+              <MeetingRow m={r.meeting} rev={rev} />
             </li>
           ) : (
             <li key={`s-${r.id}`}>
-              <SeriesRow name={r.name} sessions={r.sessions} />
+              <SeriesRow name={r.name} sessions={r.sessions} rev={rev} />
             </li>
           ),
         )}

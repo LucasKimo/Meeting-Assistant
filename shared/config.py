@@ -64,6 +64,8 @@ ALLOWED_ORIGINS = [
 TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "false").strip().lower() in ("1", "true", "yes", "on")
 # MCP 서버 같은 프로그램용 토큰(Authorization: Bearer ...). 비우면 사용 안 함.
 MCP_API_TOKEN = os.getenv("MCP_API_TOKEN", "").strip()
+# MCP 토큰 요청이 쓸 계정(그 계정의 데이터만 보임). 비우면 첫 사이트 관리자.
+MCP_USERNAME = os.getenv("MCP_USERNAME", "").strip()
 # 회원가입. SIGNUP_ENABLED=false면 가입 화면을 끕니다(계정은 관리자만).
 # SIGNUP_CODE를 넣으면 그 코드를 아는 사람만 가입합니다(데모 링크가 퍼져도 아무나 못 들어오게).
 SIGNUP_ENABLED = _bool("SIGNUP_ENABLED", True)
@@ -96,7 +98,7 @@ ASR_BACKEND = os.getenv("ASR_BACKEND", "transformers").strip().lower()
 QWEN_ASR_LIBS = Path(os.getenv("QWEN_ASR_LIBS", str(ROOT_DIR / ".qwen-asr-libs")))
 ASR_DTYPE = os.getenv("ASR_DTYPE", "bfloat16").strip().lower()
 # ASR_KEEP_LOADED: false(기본)면 전사가 끝날 때마다 Qwen3를 GPU에서 내립니다.
-#   8GB GPU에서는 Qwen3(약 4.7GB)와 Ollama(약 6.5GB)가 함께 올라갈 수 없기 때문입니다.
+#   8GB GPU에서는 Qwen3(약 4.7GB)와 Ollama(약 6.5GB, LLM_PROVIDER=ollama일 때)가 함께 올라갈 수 없기 때문입니다.
 ASR_KEEP_LOADED = _bool("ASR_KEEP_LOADED", False)
 # FINAL_ASR: 회의 종료 때 실시간(Whisper) 발화를 저장된 음성으로 Qwen3가 다시 받아 적을지.
 FINAL_ASR = _bool("FINAL_ASR", True)
@@ -111,9 +113,9 @@ MIN_SEGMENT_SEC = _float("MIN_SEGMENT_SEC", 0.8)
 MERGE_GAP_SEC = _float("MERGE_GAP_SEC", 0.5)
 
 # ── LangGraph / LLM / Slack ────────────────────────────────────
-# LLM_PROVIDER: 요약·결정·액션·챗봇 답변에 쓸 LLM. 기본은 로컬 Ollama.
-#   ollama: OLLAMA_BASE_URL(OpenAI 호환 /v1)의 OLLAMA_MODEL. 키가 필요 없습니다.
-#   openai: OPENAI_API_KEY + OPENAI_MODEL.
+# LLM_PROVIDER: 요약·결정·액션·챗봇 답변에 쓸 LLM. 기본은 OpenAI.
+#   openai(기본): OPENAI_API_KEY + OPENAI_MODEL.
+#   ollama(선택): OLLAMA_BASE_URL(OpenAI 호환 /v1)의 OLLAMA_MODEL. 키가 필요 없지만 느려서 지금은 쓰지 않습니다.
 #   둘 다 shared/llm.py가 openai SDK의 Chat Completions로 부릅니다.
 # SLACK_WEBHOOK_URL: Incoming Webhook 주소 (https://hooks.slack.com/services/...).
 #   발급: api.slack.com/apps → Create New App → Incoming Webhooks On
@@ -121,7 +123,7 @@ MERGE_GAP_SEC = _float("MERGE_GAP_SEC", 0.5)
 #   채팅·깃에 붙이지 않습니다. MCP 도구가 아니라 Backend 슬랙 API가 이 값을 읽습니다.
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.6-luna")
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai").strip().lower()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1").strip()
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma4:12b").strip()
 LLM_TIMEOUT_SEC = _float("LLM_TIMEOUT_SEC", 300.0)  # 로컬 모델은 느릴 수 있습니다
@@ -138,6 +140,18 @@ SLACK_WEB_CHANNELS = _bool("SLACK_WEB_CHANNELS", True)
 #   Workflows를 쓸 수 있는 회사(Microsoft 365) 계정이 있을 때 true로. 꺼져 있으면 Teams 주소는
 #   등록되지 않고, 이미 등록된 Teams 채널은 목록에서 숨기고 보내지 않습니다.
 TEAMS_ENABLED = _bool("TEAMS_ENABLED", False)
+
+# ── 메일 (backend/app/mailer.py: 회원가입 인증 코드) ─────────────
+# SMTP 메일 서버. SMTP_HOST와 보내는 주소(SMTP_FROM 또는 SMTP_USER)가 있어야 보냅니다.
+# 없으면 개발용으로 코드를 서버 창에만 출력합니다(가입자 화면에는 안 보임).
+# Gmail: SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_USER=보내기용 Gmail, SMTP_PASSWORD=앱 비밀번호(16자리).
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = _int("SMTP_PORT", 587)
+# starttls(587) | ssl(465) | none
+SMTP_SECURITY = (os.getenv("SMTP_SECURITY", "starttls").strip().lower() or "starttls")
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM = os.getenv("SMTP_FROM", "").strip()  # 비우면 "Meetcap <SMTP_USER>"
 
 # ── 실시간 회의: 목소리 지문 + Whisper ─────────────────────────
 # 파일 업로드용 pyannote/Qwen3와 별도입니다.

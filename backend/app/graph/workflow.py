@@ -23,7 +23,7 @@ compile()이 그 설계도를 실행 가능한 앱으로 바꿉니다.
 invoke(초기상태)는 입구부터 출구까지 한 번 돌리고, 합쳐진 최종 상태를 돌려줍니다.
 
 노드는 backend/app/graph/nodes.py 에 있습니다.
-각 노드는 LLM(기본: 로컬 Ollama)에 회의록을 보내고 JSON만 받아 상태 칸을 채웁니다.
+각 노드는 LLM(기본: OpenAI)에 회의록을 보내고 JSON만 받아 상태 칸을 채웁니다.
 """
 
 from __future__ import annotations

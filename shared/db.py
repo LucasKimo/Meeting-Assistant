@@ -12,7 +12,12 @@
   meeting_speakers  회의 ↔ 저장 화자 연결 (그 회의의 매칭 후보가 됨)
   auto_speakers     등록 안 된 목소리를 실시간으로 묶은 자동 화자(Speaker 1, 2…)와 평균 지문
   chat_messages     챗봇 세션의 질문·답·근거 회의
-  slack_channels    웹에서 등록한 슬랙·Teams 웹훅 (kind로 구분)
+  slack_channels    웹에서 등록한 슬랙·Teams 웹훅 (kind로 구분, owner_id = 등록한 사람만 사용)
+
+계정별 분리: meetings · recurring_meetings · speaker_profiles · chat_messages · slack_channels에는
+owner_id(= users.id) 칸이 있고, 목록·검색·생성 함수는 owner_id를 받아 그 사람 것만 다룹니다.
+회의에 딸린 표(voice_profiles, meeting_speakers, auto_speakers, tracked_tasks 등)는 회의·정기 회의를
+통해 주인이 정해집니다. id로 여는 API는 backend/app/main.py의 _guard_ids가 주인을 확인합니다(남의 것은 404).
 
 transcript, decisions, action_items, embedding은 표 칸을 늘리지 않고
 JSON 문자열로 넣습니다. 읽을 때 json.loads, 쓸 때 json.dumps입니다.
@@ -61,6 +66,7 @@ def connect(db_path: Optional[Path] = None) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(db_path: Optional[Path] = None) -> None:
+    _backup_before_owner_migration(Path(db_path or DATABASE_PATH))
     with connect(db_path) as conn:
         conn.execute(
             """
@@ -112,12 +118,14 @@ def init_db(db_path: Optional[Path] = None) -> None:
             """
             CREATE TABLE IF NOT EXISTS speaker_profiles (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                speaker_key TEXT NOT NULL UNIQUE,
+                owner_id INTEGER,
+                speaker_key TEXT NOT NULL,
                 name TEXT NOT NULL,
                 prompt TEXT NOT NULL DEFAULT '',
                 audio_path TEXT NOT NULL DEFAULT '',
                 embedding TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                UNIQUE(owner_id, speaker_key)
             )
             """
         )
@@ -147,27 +155,158 @@ def init_db(db_path: Optional[Path] = None) -> None:
             )
             """
         )
-        # 웹에서 등록한 슬랙 Incoming Webhook. webhook_url은 비밀 값이라
-        # API 응답에는 backend/app/slack_export.py가 가린 형태로만 내보냅니다.
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS slack_channels (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
-                webhook_url TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                kind TEXT NOT NULL DEFAULT 'slack'
-            )
-            """
-        )
-        # kind: 'slack' | 'teams' (Teams Workflows 웹훅). 이 칸이 생기기 전에 만든 DB에 더합니다.
-        if "kind" not in {row[1] for row in conn.execute("PRAGMA table_info(slack_channels)")}:
-            conn.execute("ALTER TABLE slack_channels ADD COLUMN kind TEXT NOT NULL DEFAULT 'slack'")
         # 정기 회의 · 추적 할 일 · 변경 이력 (shared/task_store.py). 기존 표는 건드리지 않고
         # meetings에 series_id 칸만 더합니다(NULL = 일반 회의).
         task_store.init_schema(conn)
         # 계정·로그인 세션 (shared/auth_store.py)
         auth_store.init_schema(conn)
+        # 보낼 채널 (users 표 다음: 옛 채널의 주인을 관리자로 정하려면 users가 있어야 함)
+        _init_channels(conn)
+        # 회의·정기 회의·저장 화자·채팅의 주인 칸 (역시 users 표 다음)
+        _init_owners(conn)
+
+
+# 주인(owner_id) 칸을 더하는 표. speaker_profiles는 UNIQUE가 바뀌어 따로 옮깁니다(_init_speaker_owner).
+_OWNED_TABLES = ("meetings", "recurring_meetings", "chat_messages")
+_FIRST_ADMIN = "(SELECT MIN(id) FROM users WHERE is_site_admin = 1)"
+
+
+def _cols(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _backup_before_owner_migration(path: Path) -> None:
+    """계정별 분리 전의 옛 DB(meetings에 owner_id 없음)면 옮기기 전에 파일을 복사해 둡니다(되돌리기용)."""
+    if not path.is_file():
+        return
+    try:
+        conn = sqlite3.connect(str(path))
+        try:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(meetings)")}
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return
+    if cols and "owner_id" not in cols:
+        backup = path.with_name(f"{path.name}.bak-{datetime.now(KST).strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(path, backup)
+        print(f"[db] Backed up the database before splitting data by account: {backup}")
+
+
+def _init_owners(conn: sqlite3.Connection) -> None:
+    """계정별 분리. 옛 행(주인 없음)은 첫 사이트 관리자 것이 됩니다. 관리자가 아직 없으면 NULL로 두고
+    누구에게도 안 보이다가, backend/app/auth.py bootstrap()이 관리자를 만든 뒤 넘겨줍니다."""
+    for table in _OWNED_TABLES:
+        if "owner_id" not in _cols(conn, table):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN owner_id INTEGER")
+        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_owner ON {table}(owner_id)")
+    _init_speaker_owner(conn)
+    claim_orphans(conn)
+
+
+def _init_speaker_owner(conn: sqlite3.Connection) -> None:
+    """옛 speaker_profiles(speaker_key가 전체에서 UNIQUE)를 (owner_id, speaker_key) UNIQUE 표로 옮깁니다.
+    SQLite는 UNIQUE를 ALTER로 못 바꿔서 새 표를 만들고 복사합니다(id는 그대로라 회의 연결도 그대로)."""
+    if "owner_id" in _cols(conn, "speaker_profiles"):
+        return
+    conn.execute(
+        """
+        CREATE TABLE speaker_profiles_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id INTEGER,
+            speaker_key TEXT NOT NULL,
+            name TEXT NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            audio_path TEXT NOT NULL DEFAULT '',
+            embedding TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(owner_id, speaker_key)
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO speaker_profiles_new (id, owner_id, speaker_key, name, prompt, audio_path, embedding, created_at)
+        SELECT id, NULL, speaker_key, name, prompt, audio_path, embedding, created_at FROM speaker_profiles
+        """
+    )
+    conn.execute("DROP TABLE speaker_profiles")
+    conn.execute("ALTER TABLE speaker_profiles_new RENAME TO speaker_profiles")
+
+
+def claim_orphans(conn: sqlite3.Connection) -> None:
+    """주인 없는 행(계정별 분리 전에 만든 것)을 첫 사이트 관리자에게 줍니다. 관리자가 없으면 그대로 둡니다."""
+    if conn.execute(f"SELECT {_FIRST_ADMIN}").fetchone()[0] is None:
+        return
+    for table in (*_OWNED_TABLES, "speaker_profiles", "slack_channels"):
+        conn.execute(f"UPDATE {table} SET owner_id = {_FIRST_ADMIN} WHERE owner_id IS NULL")
+
+
+def meeting_owner(meeting_id: int) -> Optional[int]:
+    """회의 주인의 users.id. 회의가 없으면 None(주인 없는 옛 회의도 -1이라 누구 것도 아님)."""
+    with connect() as conn:
+        row = conn.execute("SELECT owner_id FROM meetings WHERE id = ?", (meeting_id,)).fetchone()
+    if row is None:
+        return None
+    return -1 if row[0] is None else int(row[0])
+
+
+def series_owner(series_id: int) -> Optional[int]:
+    with connect() as conn:
+        row = conn.execute("SELECT owner_id FROM recurring_meetings WHERE id = ?", (series_id,)).fetchone()
+    if row is None:
+        return None
+    return -1 if row[0] is None else int(row[0])
+
+
+def owns_meeting(meeting_id: int, owner_id: int) -> bool:
+    return meeting_owner(meeting_id) == owner_id
+
+
+def owns_series(series_id: int, owner_id: int) -> bool:
+    return series_owner(series_id) == owner_id
+
+
+_CHANNELS_SQL = """
+    CREATE TABLE IF NOT EXISTS {name} (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER,
+        name TEXT NOT NULL,
+        webhook_url TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'slack',
+        UNIQUE(owner_id, name)
+    )
+"""
+
+
+def _init_channels(conn: sqlite3.Connection) -> None:
+    """웹에서 등록한 슬랙(·Teams) 웹훅. 채널은 등록한 사람(owner_id = users.id) 것이고,
+    그 사람만 보고·보내고·지울 수 있습니다(관리자도 남의 채널은 못 봄).
+    webhook_url은 비밀 값이라 API 응답에는 backend/app/slack_export.py가 가린 형태로만 내보냅니다.
+
+    옛 표(이름이 전체에서 UNIQUE, owner_id 없음)는 새 표로 옮깁니다. SQLite는 UNIQUE 조건을
+    ALTER로 바꿀 수 없어서 새로 만들고 복사합니다. 옛 채널의 주인은 첫 사이트 관리자입니다
+    (관리자가 아직 없으면 NULL로 두고, 누구에게도 안 보이다가 backend/app/auth.py bootstrap()이 관리자에게 줌).
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(slack_channels)")}
+    if not cols:
+        conn.execute(_CHANNELS_SQL.format(name="slack_channels"))
+        return
+    if "owner_id" in cols:
+        return
+    kind = "kind" if "kind" in cols else "'slack'"
+    conn.execute(_CHANNELS_SQL.format(name="slack_channels_new"))
+    conn.execute(
+        f"""
+        INSERT INTO slack_channels_new (id, owner_id, name, webhook_url, created_at, kind)
+        SELECT id, (SELECT MIN(id) FROM users WHERE is_site_admin = 1), name, webhook_url, created_at, {kind}
+        FROM slack_channels
+        """
+    )
+    conn.execute("DROP TABLE slack_channels")
+    conn.execute("ALTER TABLE slack_channels_new RENAME TO slack_channels")
+
 
 
 def _row_to_meeting(row: sqlite3.Row) -> dict[str, Any]:
@@ -197,16 +336,18 @@ def create_meeting(
     speaker_links: list[tuple[int, str]] | None = None,
     status: str = "draft",
     series_id: Optional[int] = None,
+    owner_id: Optional[int] = None,
 ) -> dict[str, Any]:
-    """speaker_links: (저장 화자 id, 이 회의에서의 label). 회의와 같은 트랜잭션에 넣습니다."""
+    """speaker_links: (저장 화자 id, 이 회의에서의 label). 회의와 같은 트랜잭션에 넣습니다.
+    owner_id: 만든 사람(users.id). 비우면 주인 없는 회의가 되어 다음 시작 때 첫 관리자 것이 됩니다(스크립트용)."""
     ts = now_kst()
     with connect(db_path) as conn:
         cur = conn.execute(
             """
-            INSERT INTO meetings (title, participants, agenda, status, created_at, updated_at, series_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO meetings (title, participants, agenda, status, created_at, updated_at, series_id, owner_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (title, json.dumps(participants or [], ensure_ascii=False), agenda, status, ts, ts, series_id),
+            (title, json.dumps(participants or [], ensure_ascii=False), agenda, status, ts, ts, series_id, owner_id),
         )
         meeting_id = int(cur.lastrowid)
         conn.executemany(
@@ -216,10 +357,11 @@ def create_meeting(
     return get_meeting(meeting_id, db_path=db_path)  # type: ignore[return-value]
 
 
-def list_meetings(db_path: Optional[Path] = None) -> list[dict[str, Any]]:
+def list_meetings(owner_id: int, db_path: Optional[Path] = None) -> list[dict[str, Any]]:
+    """그 사람의 회의만(최신순)."""
     with connect(db_path) as conn:
         rows = conn.execute(
-            "SELECT * FROM meetings ORDER BY id DESC"
+            "SELECT * FROM meetings WHERE owner_id = ? ORDER BY id DESC", (owner_id,)
         ).fetchall()
     return [_row_to_meeting(r) for r in rows]
 
@@ -273,13 +415,16 @@ def delete_meeting(meeting_id: int) -> bool:
     AUTOINCREMENT는 지운 번호를 다시 쓰지 않으려고 sqlite_sequence 표에
     지금까지의 최대 번호를 기억합니다. 회의가 하나도 남지 않으면 그 기록을 지워
     다음 회의가 1번부터 시작하게 합니다. 회의가 남아 있으면 그 기록을 남은 회의의
-    최대 번호로 낮춰, 다음 번호가 건너뛰지 않게 합니다. 이때 '전체 회의' 범위의 챗봇 대화도
-    지웁니다. 남겨 두면 근거로 적힌 옛 회의 번호가 새 회의를 가리키게 되기 때문입니다.
+    최대 번호로 낮춰, 다음 번호가 건너뛰지 않게 합니다. 그 사람의 회의가 하나도 남지 않으면
+    그 사람의 '전체 회의' 범위 챗봇 대화도 지웁니다. 남겨 두면 근거로 적힌 옛 회의 번호가 새 회의를
+    가리키게 되기 때문입니다(그 번호가 남의 회의가 되어도 열 때 주인 확인에서 404).
     """
     with connect() as conn:
-        cur = conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
-        if cur.rowcount == 0:
+        found = conn.execute("SELECT owner_id FROM meetings WHERE id = ?", (meeting_id,)).fetchone()
+        if found is None:
             return False
+        owner_id = found[0]
+        conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
         conn.execute("DELETE FROM voice_profiles WHERE meeting_id = ?", (meeting_id,))
         conn.execute("DELETE FROM meeting_speakers WHERE meeting_id = ?", (meeting_id,))
         conn.execute("DELETE FROM auto_speakers WHERE meeting_id = ?", (meeting_id,))
@@ -287,14 +432,19 @@ def delete_meeting(meeting_id: int) -> bool:
         # 이 회차가 남긴 할 일 이력을 지우고, 남은 이력으로 현재값을 다시 계산합니다.
         task_store.drop_session(conn, meeting_id, now_kst())
         # speaker_profiles(저장 화자)는 회의에 속하지 않으므로 여기서 지우지 않습니다.
+        # 이 사람의 마지막 회의였으면 그 사람의 '전체 회의' 대화도 지웁니다(다른 사람 대화는 그대로).
+        if owner_id is not None and conn.execute(
+            "SELECT COUNT(*) FROM meetings WHERE owner_id = ?", (owner_id,)
+        ).fetchone()[0] == 0:
+            conn.execute("DELETE FROM chat_messages WHERE owner_id = ?", (owner_id,))
         if conn.execute("SELECT COUNT(*) FROM meetings").fetchone()[0] == 0:
             conn.execute("DELETE FROM voice_profiles")
             conn.execute("DELETE FROM meeting_speakers")
             conn.execute("DELETE FROM auto_speakers")
-            conn.execute("DELETE FROM chat_messages")
+            # 채팅은 지우지 않습니다: 회의가 없는 다른 사람의 대화도 남아 있을 수 있습니다.
             conn.execute(
                 "DELETE FROM sqlite_sequence "
-                "WHERE name IN ('meetings', 'voice_profiles', 'chat_messages')"
+                "WHERE name IN ('meetings', 'voice_profiles')"
             )
         else:
             # 다음 회의 번호를 "남은 회의 중 가장 큰 번호 + 1"로 맞춥니다.
@@ -308,16 +458,17 @@ def delete_meeting(meeting_id: int) -> bool:
     return True
 
 
-def search_meetings(query: str) -> list[dict[str, Any]]:
+def search_meetings(query: str, owner_id: int) -> list[dict[str, Any]]:
     q = f"%{query.strip()}%"
     with connect() as conn:
         rows = conn.execute(
             """
             SELECT * FROM meetings
-            WHERE title LIKE ? OR agenda LIKE ? OR summary LIKE ? OR transcript LIKE ?
+            WHERE owner_id = ?
+              AND (title LIKE ? OR agenda LIKE ? OR summary LIKE ? OR transcript LIKE ?)
             ORDER BY id DESC
             """,
-            (q, q, q, q),
+            (owner_id, q, q, q, q),
         ).fetchall()
     return [_row_to_meeting(r) for r in rows]
 
@@ -630,10 +781,13 @@ def _row_to_speaker(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def speaker_key_exists(speaker_key: str) -> bool:
+# 저장 화자는 등록한 사람 것입니다. 화자 ID(speaker_key)는 사람마다 따로라 다른 계정과 겹쳐도 됩니다.
+
+
+def speaker_key_exists(speaker_key: str, owner_id: int) -> bool:
     with connect() as conn:
         row = conn.execute(
-            "SELECT 1 FROM speaker_profiles WHERE speaker_key = ?", (speaker_key,)
+            "SELECT 1 FROM speaker_profiles WHERE speaker_key = ? AND owner_id = ?", (speaker_key, owner_id)
         ).fetchone()
     return row is not None
 
@@ -644,17 +798,18 @@ def add_speaker_profile(
     prompt: str,
     audio_path: str,
     embedding: list[float],
+    owner_id: int,
 ) -> dict[str, Any]:
-    """임베딩까지 성공한 뒤에만 부릅니다. ID가 겹치면 DuplicateSpeakerError."""
+    """임베딩까지 성공한 뒤에만 부릅니다. 같은 사람에게 ID가 겹치면 DuplicateSpeakerError."""
     try:
         with connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO speaker_profiles
-                    (speaker_key, name, prompt, audio_path, embedding, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                    (owner_id, speaker_key, name, prompt, audio_path, embedding, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (speaker_key, name, prompt, audio_path, json.dumps(embedding), now_kst()),
+                (owner_id, speaker_key, name, prompt, audio_path, json.dumps(embedding), now_kst()),
             )
             profile_id = int(cur.lastrowid)
             row = conn.execute(
@@ -665,36 +820,38 @@ def add_speaker_profile(
     return _row_to_speaker(row)
 
 
-def list_speaker_profiles() -> list[dict[str, Any]]:
+def list_speaker_profiles(owner_id: int) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, speaker_key, name, created_at FROM speaker_profiles ORDER BY name, speaker_key"
+            "SELECT id, speaker_key, name, created_at FROM speaker_profiles WHERE owner_id = ? "
+            "ORDER BY name, speaker_key",
+            (owner_id,),
         ).fetchall()
     return [_row_to_speaker(r) for r in rows]
 
 
-def get_speaker_profiles(ids: list[int]) -> list[dict[str, Any]]:
-    """요청한 순서대로 돌려줍니다. 없는 id는 빠집니다."""
+def get_speaker_profiles(ids: list[int], owner_id: int) -> list[dict[str, Any]]:
+    """요청한 순서대로 돌려줍니다. 없는 id와 남의 화자는 빠집니다."""
     if not ids:
         return []
     marks = ",".join("?" for _ in ids)
     with connect() as conn:
         rows = conn.execute(
-            f"SELECT id, speaker_key, name, created_at FROM speaker_profiles WHERE id IN ({marks})",
-            list(ids),
+            f"SELECT id, speaker_key, name, created_at FROM speaker_profiles WHERE owner_id = ? AND id IN ({marks})",
+            [owner_id, *ids],
         ).fetchall()
     by_id = {r["id"]: _row_to_speaker(r) for r in rows}
     return [by_id[i] for i in ids if i in by_id]
 
 
-def delete_speaker_profile(profile_id: int) -> Optional[dict[str, Any]]:
-    """저장 화자와 회의 연결을 지웁니다. 지운 행(audio_path 포함)을 돌려줍니다.
+def delete_speaker_profile(profile_id: int, owner_id: int) -> Optional[dict[str, Any]]:
+    """저장 화자와 회의 연결을 지웁니다. 지운 행(audio_path 포함)을 돌려줍니다. 남의 화자면 None(없음과 같음).
 
     이미 저장된 회의록은 이름 문자열을 갖고 있어서 그대로 읽힙니다.
     """
     with connect() as conn:
         row = conn.execute(
-            "SELECT * FROM speaker_profiles WHERE id = ?", (profile_id,)
+            "SELECT * FROM speaker_profiles WHERE id = ? AND owner_id = ?", (profile_id, owner_id)
         ).fetchone()
         if not row:
             return None
@@ -751,15 +908,19 @@ def add_chat_message(
     content: str,
     meeting_id: Optional[int] = None,
     sources: Optional[list[dict[str, Any]]] = None,
+    *,
+    owner_id: int,
 ) -> dict[str, Any]:
+    """대화는 사람마다 따로입니다: 대화 하나는 (owner_id, session_id)로 정해집니다."""
     ts = now_kst()
     with connect() as conn:
         cur = conn.execute(
             """
-            INSERT INTO chat_messages (session_id, meeting_id, role, content, sources, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO chat_messages (owner_id, session_id, meeting_id, role, content, sources, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                owner_id,
                 session_id,
                 meeting_id,
                 role,
@@ -780,8 +941,8 @@ def add_chat_message(
     }
 
 
-def list_chat_sessions(limit: int = 50) -> list[dict[str, Any]]:
-    """대화 목록(최근 순). 제목은 그 세션의 첫 질문입니다. 웹 사이드바가 씁니다."""
+def list_chat_sessions(owner_id: int, limit: int = 50) -> list[dict[str, Any]]:
+    """그 사람의 대화 목록(최근 순). 제목은 그 세션의 첫 질문입니다. 웹 사이드바가 씁니다."""
     with connect() as conn:
         rows = conn.execute(
             """
@@ -792,15 +953,16 @@ def list_chat_sessions(limit: int = 50) -> list[dict[str, Any]]:
                 COUNT(*) AS message_count,
                 (
                     SELECT f.content FROM chat_messages f
-                    WHERE f.session_id = c.session_id AND f.role = 'user'
+                    WHERE f.session_id = c.session_id AND f.owner_id = c.owner_id AND f.role = 'user'
                     ORDER BY f.id LIMIT 1
                 ) AS title
             FROM chat_messages c
+            WHERE c.owner_id = ?
             GROUP BY c.session_id
             ORDER BY last_id DESC
             LIMIT ?
             """,
-            (limit,),
+            (owner_id, limit),
         ).fetchall()
     return [
         {
@@ -813,23 +975,25 @@ def list_chat_sessions(limit: int = 50) -> list[dict[str, Any]]:
     ]
 
 
-def delete_chat_session(session_id: str) -> int:
-    """한 대화의 메시지를 모두 지웁니다. 지운 개수를 돌려줍니다."""
+def delete_chat_session(session_id: str, owner_id: int) -> int:
+    """그 사람의 한 대화 메시지를 모두 지웁니다. 지운 개수를 돌려줍니다."""
     with connect() as conn:
-        cur = conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
+        cur = conn.execute(
+            "DELETE FROM chat_messages WHERE session_id = ? AND owner_id = ?", (session_id, owner_id)
+        )
         return int(cur.rowcount or 0)
 
 
-def list_chat_messages(session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+def list_chat_messages(session_id: str, owner_id: int, limit: int = 50) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
             """
             SELECT * FROM chat_messages
-            WHERE session_id = ?
+            WHERE session_id = ? AND owner_id = ?
             ORDER BY id DESC
             LIMIT ?
             """,
-            (session_id, limit),
+            (session_id, owner_id, limit),
         ).fetchall()
     items = []
     for row in reversed(rows):
@@ -850,60 +1014,65 @@ def list_chat_messages(session_id: str, limit: int = 50) -> list[dict[str, Any]]
 # ── 보낼 채널 (웹에서 등록한 Slack Incoming Webhook / Teams Workflows 웹훅) ──────────────────
 
 
-def list_slack_channels() -> list[dict[str, Any]]:
+# 모든 함수가 owner_id를 받아 그 사람의 채널만 다룹니다. 남의 채널 id를 넣으면 "없음"과 똑같이 동작합니다.
+_CHANNEL_COLS = "id, owner_id, name, webhook_url, created_at, kind"
+
+
+def list_slack_channels(owner_id: int) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, name, webhook_url, created_at, kind FROM slack_channels ORDER BY id"
+            f"SELECT {_CHANNEL_COLS} FROM slack_channels WHERE owner_id = ? ORDER BY id", (owner_id,)
         ).fetchall()
     return [dict(row) for row in rows]
 
 
-def get_slack_channel(channel_id: int) -> Optional[dict[str, Any]]:
+def get_slack_channel(channel_id: int, owner_id: int) -> Optional[dict[str, Any]]:
     with connect() as conn:
         row = conn.execute(
-            "SELECT id, name, webhook_url, created_at, kind FROM slack_channels WHERE id = ?",
-            (channel_id,),
+            f"SELECT {_CHANNEL_COLS} FROM slack_channels WHERE id = ? AND owner_id = ?",
+            (channel_id, owner_id),
         ).fetchone()
     return dict(row) if row else None
 
 
 class DuplicateChannelError(ValueError):
-    """같은 이름의 슬랙 채널이 이미 있을 때 (API는 409)."""
+    """같은 사람에게 같은 이름의 채널이 이미 있을 때 (API는 409)."""
 
 
-def add_slack_channel(name: str, webhook_url: str, kind: str = "slack") -> dict[str, Any]:
-    """이름이 이미 있으면 DuplicateChannelError. 주소 형식·kind 판별은 호출하는 쪽(slack_export)이 합니다."""
+def add_slack_channel(name: str, webhook_url: str, owner_id: int, kind: str = "slack") -> dict[str, Any]:
+    """같은 사람에게 같은 이름이 있으면 DuplicateChannelError(다른 사람과는 겹쳐도 됨).
+    주소 형식·kind 판별은 호출하는 쪽(slack_export)이 합니다."""
     try:
         with connect() as conn:
             cur = conn.execute(
-                "INSERT INTO slack_channels (name, webhook_url, created_at, kind) VALUES (?, ?, ?, ?)",
-                (name, webhook_url, now_kst(), kind),
+                "INSERT INTO slack_channels (owner_id, name, webhook_url, created_at, kind) VALUES (?, ?, ?, ?, ?)",
+                (owner_id, name, webhook_url, now_kst(), kind),
             )
             channel_id = int(cur.lastrowid)
     except sqlite3.IntegrityError as exc:
         raise DuplicateChannelError(
-            tr(f"'{name}' 이름의 채널이 이미 있습니다.", f"A channel named '{name}' already exists.")
+            tr(f"'{name}' 이름의 채널이 이미 있습니다.", f"You already have a channel named '{name}'.")
         ) from exc
-    channel = get_slack_channel(channel_id)
+    channel = get_slack_channel(channel_id, owner_id)
     assert channel is not None
     return channel
 
 
-def delete_slack_channel(channel_id: int) -> bool:
+def delete_slack_channel(channel_id: int, owner_id: int) -> bool:
     with connect() as conn:
-        cur = conn.execute("DELETE FROM slack_channels WHERE id = ?", (channel_id,))
+        cur = conn.execute("DELETE FROM slack_channels WHERE id = ? AND owner_id = ?", (channel_id, owner_id))
         return cur.rowcount > 0
 
 
 # ── 정기 회의 (shared/task_store.py 머리 주석 참고) ─────────────
 
 
-def create_series(name: str, description: str = "") -> dict[str, Any]:
+def create_series(name: str, description: str = "", *, owner_id: int) -> dict[str, Any]:
     ts = now_kst()
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO recurring_meetings (name, description, created_at, updated_at) VALUES (?, ?, ?, ?)",
-            (name, description, ts, ts),
+            "INSERT INTO recurring_meetings (name, description, created_at, updated_at, owner_id) VALUES (?, ?, ?, ?, ?)",
+            (name, description, ts, ts, owner_id),
         )
         series_id = int(cur.lastrowid)
     series = get_series(series_id)
@@ -914,11 +1083,15 @@ def create_series(name: str, description: str = "") -> dict[str, Any]:
 def get_series(series_id: int) -> Optional[dict[str, Any]]:
     with connect() as conn:
         row = conn.execute("SELECT * FROM recurring_meetings WHERE id = ?", (series_id,)).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    series = dict(row)
+    series.pop("owner_id", None)
+    return series
 
 
-def list_series() -> list[dict[str, Any]]:
-    """정기 회의 목록. 회차 수, 마지막 회차 시각, 남은 할 일 수를 함께 돌려줍니다."""
+def list_series(owner_id: int) -> list[dict[str, Any]]:
+    """그 사람의 정기 회의 목록. 회차 수, 마지막 회차 시각, 남은 할 일 수를 함께 돌려줍니다."""
     with connect() as conn:
         rows = conn.execute(
             """
@@ -927,10 +1100,15 @@ def list_series() -> list[dict[str, Any]]:
                 (SELECT MAX(m.created_at) FROM meetings m WHERE m.series_id = r.id) AS last_session_at,
                 (SELECT COUNT(*) FROM tracked_tasks t WHERE t.series_id = r.id AND t.status != 'done') AS open_tasks
             FROM recurring_meetings r
+            WHERE r.owner_id = ?
             ORDER BY COALESCE(last_session_at, r.created_at) DESC, r.id DESC
-            """
+            """,
+            (owner_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = [dict(r) for r in rows]
+    for item in out:
+        item.pop("owner_id", None)
+    return out
 
 
 def list_series_sessions(series_id: int) -> list[dict[str, Any]]:

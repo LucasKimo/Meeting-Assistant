@@ -11,7 +11,7 @@ CORS는 웹 화면(다른 포트)의 브라우저 요청을 받기 위한 허용
 
 경로와 담당:
   POST /api/v1/meetings/analyze      LangGraph 요약·결정·액션
-  POST /api/v1/chat                  검색 후 LLM 답변 (기본: 로컬 Ollama)
+  POST /api/v1/chat                  검색 후 LLM 답변 (기본: OpenAI)
   POST /api/v1/meetings/{id}/slack   슬랙/Teams 채널로 보내기 (body.channel_id로 채널 선택)
   GET/POST/DELETE /api/v1/slack/channels  웹에서 등록한 슬랙·Teams 채널 (주소는 가려서 응답, kind로 구분)
   POST /api/v1/slack/message         직접 쓴 메시지를 채널로 보내기
@@ -75,10 +75,55 @@ from shared.schemas import (  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 
+
+# ── 계정별 분리 ──────────────────────────────────────────────
+#
+# 모든 데이터는 만든 계정 것이고, 다른 계정(사이트 관리자 포함)은 보지도 바꾸지도 못합니다.
+#   · 목록·검색·챗봇은 _uid(request)의 것만 돌려줍니다.
+#   · id가 주소에 들어가는 경로({meeting_id}, {series_id}, {profile_id}, /jobs/{job_id})는 아래
+#     _guard_ids가 라우트보다 먼저 주인을 확인하고, 남의 것이면 "없음"과 똑같이 404로 답합니다
+#     (그런 회의가 있는지조차 알 수 없게). 앱 전체 dependency라 새 경로를 더해도 자동으로 적용됩니다.
+#   · 본문에 id가 들어가는 요청(분석, 챗봇, 회의 만들기의 저장 화자·정기 회의)은 각 라우트에서 확인합니다.
+
+# 작업(job) id → 그 작업의 회의 id. 작업 진행률·결과도 회의 주인만 봅니다.
+_JOB_MEETING: dict[str, int] = {}
+
+
+def _uid(request: Request) -> int:
+    """요청한 사람의 users.id. 로그인을 끈 개발 모드는 0(그 모드에서 만든 데이터끼리만 보임)."""
+    user = getattr(request.state, "user", None) or {}
+    return int(user.get("id") or 0)
+
+
+def _int_param(request: Request, name: str) -> int | None:
+    raw = request.path_params.get(name)
+    try:
+        return None if raw is None else int(raw)
+    except (TypeError, ValueError):
+        return None  # 숫자가 아니면 라우트의 검사(422)에 맡깁니다
+
+
+def _guard_ids(request: Request) -> None:
+    uid = _uid(request)
+    meeting_id = _int_param(request, "meeting_id")
+    if meeting_id is not None and not db.owns_meeting(meeting_id, uid):
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    series_id = _int_param(request, "series_id")
+    if series_id is not None and not db.owns_series(series_id, uid):
+        raise HTTPException(status_code=404, detail=tr("정기 회의를 찾을 수 없습니다.", "Recurring meeting not found."))
+    job_id = request.path_params.get("job_id")
+    if job_id is not None and request.url.path.startswith("/api/v1/jobs/"):
+        owner_meeting = _JOB_MEETING.get(str(job_id))
+        if owner_meeting is None or not db.owns_meeting(owner_meeting, uid):
+            raise HTTPException(status_code=404, detail="job not found")
+    # {profile_id}(저장 화자)와 {channel_id}(채널)는 db 함수가 owner_id로 걸러 404를 냅니다.
+
+
 app = FastAPI(
     title="류지 프로젝트 Backend",
     description="FastAPI + LangGraph meeting assistant API",
     version="2.0.0",
+    dependencies=[Depends(_guard_ids)],
 )
 app.add_middleware(
     CORSMiddleware,
@@ -109,6 +154,7 @@ def _start_once(meeting_id: int, kind: str, work) -> str:
             return current
     job_id = JOBS.start(kind, work).id
     _RUNNING[meeting_id] = job_id
+    _JOB_MEETING[job_id] = meeting_id
     return job_id
 
 _NODE_LABELS = {
@@ -158,14 +204,15 @@ def health() -> HealthResponse:
 
 
 @app.post("/api/v1/meetings")
-def create_meeting(payload: MeetingCreate):
+def create_meeting(payload: MeetingCreate, request: Request):
+    uid = _uid(request)
     names: list[str] = []
     for raw in payload.participants:
         name = raw.strip()
         if name and name not in names:
             names.append(name)
     ids = list(dict.fromkeys(payload.speaker_ids))
-    profiles = db.get_speaker_profiles(ids)
+    profiles = db.get_speaker_profiles(ids, uid)  # 남의 저장 화자는 "없음"으로 빠짐
     missing = sorted(set(ids) - {p["id"] for p in profiles})
     if missing:
         raise HTTPException(
@@ -183,7 +230,7 @@ def create_meeting(payload: MeetingCreate):
         label = f"{p['name']} ({p['speaker_key']})" if clash else p["name"]
         links.append((p["id"], label))
     participants = names + [label for _, label in links]
-    if payload.series_id is not None and not db.get_series(payload.series_id):
+    if payload.series_id is not None and not db.owns_series(payload.series_id, uid):
         raise HTTPException(
             status_code=400,
             detail=tr("정기 회의를 찾을 수 없습니다. 목록을 새로고침하세요.", "Recurring meeting not found. Refresh the list."),
@@ -197,20 +244,24 @@ def create_meeting(payload: MeetingCreate):
         speaker_links=links,
         status=status,
         series_id=payload.series_id,
+        owner_id=uid,
     )
 
 
 @app.get("/api/v1/meetings")
-def list_meetings():
-    meetings = db.list_meetings()
+def list_meetings(request: Request):
+    """내 회의 목록. 가벼운 응답: 회의록(transcript)은 빼고 발화 수(utterance_count)만 넣습니다.
+    회의록이 필요한 화면은 GET /api/v1/meetings/{id}로 한 건씩 받습니다."""
+    meetings = db.list_meetings(_uid(request))
     for m in meetings:
+        m["utterance_count"] = len(m.pop("transcript", None) or [])
         m["series"] = db.session_info(m)
     return meetings
 
 
 @app.get("/api/v1/meetings/search/{query}")
-def search(query: str):
-    return db.search_meetings(query)
+def search(query: str, request: Request):
+    return db.search_meetings(query, _uid(request))
 
 
 def _llm_detail(prefix: str, exc: Exception) -> str:
@@ -228,8 +279,16 @@ def _llm_detail(prefix: str, exc: Exception) -> str:
 
 
 @app.post("/api/v1/meetings/analyze")
+def analyze_route(payload: AnalyzeRequest, request: Request):
+    """본문의 meeting_id가 내 회의일 때만 분석합니다."""
+    if not db.owns_meeting(payload.meeting_id, _uid(request)):
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    return analyze(payload)
+
+
 def analyze(payload: AnalyzeRequest, report=None):
     """저장된 회의록으로 LangGraph를 끝까지 돌리고, 요약·결정·액션을 DB에 덮어씁니다.
+    주인 확인은 부르는 쪽(라우트)이 먼저 합니다.
 
     report(0..1, 문구)를 주면 노드가 끝날 때마다 진행률을 알립니다(작업 API용).
     """
@@ -285,9 +344,9 @@ def analyze(payload: AnalyzeRequest, report=None):
 
 
 @app.post("/api/v1/jobs/analyze")
-def start_analyze_job(payload: AnalyzeRequest):
+def start_analyze_job(payload: AnalyzeRequest, request: Request):
     """분석을 백그라운드에서 돌리고 job id를 돌려줍니다. 진행률은 GET /api/v1/jobs/{id}."""
-    if not db.get_meeting(payload.meeting_id):
+    if not db.owns_meeting(payload.meeting_id, _uid(request)):
         raise HTTPException(status_code=404, detail="Meeting not found")
 
     def work(job):
@@ -392,16 +451,16 @@ def meeting_task_changes(meeting_id: int):
 
 
 @app.get("/api/v1/series")
-def list_series():
-    return db.list_series()
+def list_series(request: Request):
+    return db.list_series(_uid(request))
 
 
 @app.post("/api/v1/series")
-def create_series(payload: SeriesCreate):
+def create_series(payload: SeriesCreate, request: Request):
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail=tr("이름을 입력하세요.", "Enter a name."))
-    return db.create_series(name, payload.description.strip())
+    return db.create_series(name, payload.description.strip(), owner_id=_uid(request))
 
 
 @app.get("/api/v1/series/{series_id}")
@@ -484,7 +543,7 @@ def remove_meeting(meeting_id: int):
 
 
 @app.post("/api/v1/meetings/{meeting_id}/slack")
-def send_meeting_slack(meeting_id: int, payload: SlackSendRequest | None = None):
+def send_meeting_slack(meeting_id: int, request: Request, payload: SlackSendRequest | None = None):
     """회의 한 건을 고른 채널로 보냅니다(슬랙 Incoming Webhook 또는 Teams Workflows 웹훅).
 
     채널을 안 고르면 .env의 SLACK_WEBHOOK_URL(슬랙 기본 채널). 만드는 법은
@@ -494,7 +553,8 @@ def send_meeting_slack(meeting_id: int, payload: SlackSendRequest | None = None)
         raise HTTPException(status_code=404, detail="Meeting not found")
     channel_id = payload.channel_id if payload else None
     try:
-        return slack_export.post_meeting(meeting_id, channel_id)
+        owner_id, is_admin = _owner(request)
+        return slack_export.post_meeting(meeting_id, channel_id, owner_id=owner_id, is_admin=is_admin)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -504,10 +564,11 @@ def send_meeting_slack(meeting_id: int, payload: SlackSendRequest | None = None)
 
 
 @app.post("/api/v1/slack/message")
-def send_slack_message(payload: SlackMessageRequest):
+def send_slack_message(payload: SlackMessageRequest, request: Request):
     """회의 요약이 아니라 사용자가 쓴 글을 그대로 채널에 보냅니다."""
     try:
-        return slack_export.post_text(payload.text, payload.channel_id)
+        owner_id, is_admin = _owner(request)
+        return slack_export.post_text(payload.text, payload.channel_id, owner_id=owner_id, is_admin=is_admin)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -516,8 +577,23 @@ def send_slack_message(payload: SlackMessageRequest):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+def _is_site_admin(request: Request) -> bool:
+    """사이트 관리자(.env로 만든 첫 계정, MCP 토큰)면 True. 로그인을 끈 개발 모드도 True."""
+    if not config.AUTH_REQUIRED:
+        return True
+    user = getattr(request.state, "user", None) or {}
+    return bool(user.get("is_site_admin"))
+
+
+def _owner(request: Request) -> tuple[int, bool]:
+    """(요청한 사람의 users.id, 사이트 관리자인지). 채널은 이 id의 것만 다룹니다.
+    로그인을 끈 개발 모드와 MCP 토큰은 id 0."""
+    user = getattr(request.state, "user", None) or {}
+    return int(user.get("id") or 0), _is_site_admin(request)
+
+
 def _require_slack_editing() -> None:
-    # TODO(로그인 도입 후): 채널 등록·삭제는 관리자 전용으로 바꿉니다.
+    """채널 추가·삭제는 로그인한 누구나 자기 채널에 대해서만. SLACK_WEB_CHANNELS=false면 모두 막음."""
     if not config.SLACK_WEB_CHANNELS:
         raise HTTPException(
             status_code=403,
@@ -529,41 +605,49 @@ def _require_slack_editing() -> None:
 
 
 @app.get("/api/v1/slack/channels")
-def slack_channels():
+def slack_channels(request: Request):
+    """요청한 사람의 채널만(관리자면 .env 기본 채널도). 남의 채널은 관리자에게도 안 보입니다."""
+    owner_id, is_admin = _owner(request)
     return {
-        "channels": slack_export.list_channels(),
+        "channels": slack_export.list_channels(owner_id, is_admin),
         "editable": config.SLACK_WEB_CHANNELS,
+        "reason": None if config.SLACK_WEB_CHANNELS else "off",  # 못 바꾸는 이유
         "teams": config.TEAMS_ENABLED,  # false면 화면은 Slack 전용으로 보임
     }
 
 
 @app.post("/api/v1/slack/channels")
-def add_slack_channel(payload: SlackChannelCreate):
+def add_slack_channel(payload: SlackChannelCreate, request: Request):
     _require_slack_editing()
+    owner_id, _ = _owner(request)
     try:
-        return slack_export.add_channel(payload.name, payload.webhook_url)
+        return slack_export.add_channel(payload.name, payload.webhook_url, owner_id)
     except ValueError as exc:
         status = 409 if isinstance(exc, db.DuplicateChannelError) else 400
         raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 @app.delete("/api/v1/slack/channels/{channel_id}")
-def remove_slack_channel(channel_id: int):
+def remove_slack_channel(channel_id: int, request: Request):
     _require_slack_editing()
-    if not db.delete_slack_channel(channel_id):
+    owner_id, _ = _owner(request)
+    # 남의 채널 id도 "없음"(404)으로 답해, 그런 채널이 있는지조차 알 수 없게 합니다.
+    if not slack_export.delete_channel(channel_id, owner_id):
         raise HTTPException(status_code=404, detail="Channel not found")
     return {"deleted": True, "id": channel_id}
 
 
 @app.post("/api/v1/chat")
-def chat(payload: ChatRequest):
-    if payload.meeting_id is not None and not db.get_meeting(payload.meeting_id):
+def chat(payload: ChatRequest, request: Request):
+    uid = _uid(request)
+    if payload.meeting_id is not None and not db.owns_meeting(payload.meeting_id, uid):
         raise HTTPException(status_code=404, detail="Meeting not found")
     try:
         return run_chat(
             question=payload.question.strip(),
             meeting_id=payload.meeting_id,
             session_id=payload.session_id or "default",
+            owner_id=uid,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=_llm_detail(tr("LLM 챗봇 실패", "LLM chatbot failed"), exc)) from exc
@@ -573,33 +657,39 @@ _SESSION_ID = r"^[A-Za-z0-9_-]{1,64}$"
 
 
 @app.get("/api/v1/chat/sessions")
-def chat_sessions(limit: int = Query(50, ge=1, le=200)):
-    """웹 사이드바의 대화 목록. 최근 대화부터, 제목은 첫 질문입니다."""
-    return db.list_chat_sessions(limit)
+def chat_sessions(request: Request, limit: int = Query(50, ge=1, le=200)):
+    """웹 사이드바의 내 대화 목록. 최근 대화부터, 제목은 첫 질문입니다."""
+    return db.list_chat_sessions(_uid(request), limit)
 
 
 @app.get("/api/v1/chat/{session_id}")
-def chat_history(session_id: str = PathParam(..., pattern=_SESSION_ID), limit: int = Query(200, ge=1, le=1000)):
-    return db.list_chat_messages(session_id, limit)
+def chat_history(
+    request: Request,
+    session_id: str = PathParam(..., pattern=_SESSION_ID),
+    limit: int = Query(200, ge=1, le=1000),
+):
+    return db.list_chat_messages(session_id, _uid(request), limit)
 
 
 @app.post("/api/v1/chat/{session_id}/messages")
-def add_chat_message(payload: ChatMessageCreate, session_id: str = PathParam(..., pattern=_SESSION_ID)):
+def add_chat_message(
+    payload: ChatMessageCreate, request: Request, session_id: str = PathParam(..., pattern=_SESSION_ID)
+):
     """슬래시 명령·/help·슬랙 결과처럼 LLM을 거치지 않은 메시지를 대화 기록에 남깁니다."""
-    return db.add_chat_message(session_id, payload.role, payload.content)
+    return db.add_chat_message(session_id, payload.role, payload.content, owner_id=_uid(request))
 
 
 @app.delete("/api/v1/chat/{session_id}")
-def delete_chat(session_id: str = PathParam(..., pattern=_SESSION_ID)):
-    deleted = db.delete_chat_session(session_id)
+def delete_chat(request: Request, session_id: str = PathParam(..., pattern=_SESSION_ID)):
+    deleted = db.delete_chat_session(session_id, _uid(request))
     if not deleted:
         raise HTTPException(status_code=404, detail="Chat not found")
     return {"deleted": deleted, "session_id": session_id}
 
 
 @app.get("/api/v1/speakers")
-def list_speakers():
-    return db.list_speaker_profiles()
+def list_speakers(request: Request):
+    return db.list_speaker_profiles(_uid(request))
 
 
 @app.get("/api/v1/speakers/prompt")
@@ -610,6 +700,7 @@ def speaker_prompt():
 
 @app.post("/api/v1/speakers", status_code=201)
 async def create_speaker(
+    request: Request,
     name: str = Form(...),
     speaker_key: str = Form(...),
     file: UploadFile = File(...),
@@ -627,7 +718,7 @@ async def create_speaker(
             ),
         ) from exc
     try:
-        return await run_in_threadpool(voice_engine.enroll_profile, name, speaker_key, wav)
+        return await run_in_threadpool(voice_engine.enroll_profile, name, speaker_key, wav, _uid(request))
     except db.DuplicateSpeakerError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -639,8 +730,8 @@ async def create_speaker(
 
 
 @app.delete("/api/v1/speakers/{profile_id}")
-def delete_speaker(profile_id: int):
-    if not voice_engine.delete_profile(profile_id):
+def delete_speaker(profile_id: int, request: Request):
+    if not voice_engine.delete_profile(profile_id, _uid(request)):
         raise HTTPException(status_code=404, detail=tr("화자를 찾을 수 없습니다.", "Speaker not found."))
     return {"deleted": True, "id": profile_id}
 
@@ -815,13 +906,15 @@ def capture_devices():
 
 
 @app.get("/api/v1/capture/active", dependencies=_local)
-def capture_active():
+def capture_active(request: Request):
+    """이 PC에서 녹음 중인지. 다른 계정의 녹음이면 회의 id는 알려주지 않습니다."""
     session = system_capture.active()
-    return {"active": session is not None, "meeting_id": session.meeting_id if session else None}
+    mine = session is not None and db.owns_meeting(session.meeting_id, _uid(request))
+    return {"active": session is not None, "meeting_id": session.meeting_id if mine else None}
 
 
 @app.post("/api/v1/capture/{meeting_id}/start", dependencies=_local)
-def capture_start(meeting_id: int, payload: dict = Body(default={})):
+def capture_start(meeting_id: int, request: Request, payload: dict = Body(default={})):
     if not db.get_meeting(meeting_id):
         raise HTTPException(status_code=404, detail="Meeting not found")
     info = system_capture.availability()
@@ -846,6 +939,16 @@ def capture_start(meeting_id: int, payload: dict = Body(default={})):
     try:
         session = system_capture.start(meeting_id, int(index), None if mic_index is None else int(mic_index))
     except system_capture.BusyError as exc:
+        busy = system_capture.active()
+        if busy is not None and not db.owns_meeting(busy.meeting_id, _uid(request)):
+            # 다른 계정의 녹음: 그 회의 번호는 알려주지 않습니다.
+            raise HTTPException(
+                status_code=409,
+                detail=tr(
+                    "다른 계정이 이 PC에서 장치 재생음을 녹음하고 있습니다. 끝난 뒤에 다시 시도하세요.",
+                    "Another account is recording device audio on this PC. Try again when it ends.",
+                ),
+            ) from exc
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(

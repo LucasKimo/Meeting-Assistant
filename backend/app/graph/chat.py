@@ -15,7 +15,7 @@
    meeting_id가 있으면 그 회의만 봅니다.
 
 2. answer
-   고른 글을 "회의 자료"로 붙이고, LLM(기본: 로컬 Ollama)에게
+   고른 글을 "회의 자료"로 붙이고, LLM(기본: OpenAI, LLM_PROVIDER로 바꿈)에게
    "이 자료 안에 있는 내용으로만 한국어로 답하고, 없으면 모른다고 말하라"고 시킵니다.
    이렇게 근거 글을 먼저 모으고 그 안에서만 답하게 하는 흐름을
    RAG(Retrieval-Augmented Generation, 검색으로 보강한 생성)의 작은 형태라고 부릅니다.
@@ -40,6 +40,7 @@ from shared.i18n import tr
 class ChatState(TypedDict, total=False):
     question: str
     meeting_id: int | None
+    owner_id: int  # 묻는 사람(users.id). 그 사람의 회의만 자료로 씁니다.
     context: str
     sources: list[dict[str, Any]]
     answer: str
@@ -88,11 +89,13 @@ def _catalog(meetings: list[dict[str, Any]]) -> str:
 def retrieve_node(state: ChatState) -> dict[str, Any]:
     """질문과 겹치는 회의 글을 context로 모읍니다. 답 문장은 여기서 만들지 않습니다."""
     meeting_id = state.get("meeting_id")
+    owner_id = int(state.get("owner_id") or 0)
     if meeting_id:
-        meeting = db.get_meeting(int(meeting_id))
+        # 남의 회의 id면 자료 없음(API가 먼저 404로 막지만, 그래프만 따로 불려도 새지 않게).
+        meeting = db.get_meeting(int(meeting_id)) if db.owns_meeting(int(meeting_id), owner_id) else None
         meetings = [meeting] if meeting else []
     else:
-        meetings = db.list_meetings()
+        meetings = db.list_meetings(owner_id)
 
     tokens = _tokens(state.get("question") or "")
     sources: list[dict[str, Any]] = []
@@ -188,14 +191,16 @@ def run_chat(
     question: str,
     meeting_id: int | None = None,
     session_id: str = "default",
+    owner_id: int,
 ) -> dict[str, Any]:
-    """Answer from stored meetings. The reply always comes from the configured LLM."""
+    """Answer from the asking user's stored meetings. The reply always comes from the configured LLM."""
     db.init_db()
-    db.add_chat_message(session_id, "user", question, meeting_id=meeting_id)
+    db.add_chat_message(session_id, "user", question, meeting_id=meeting_id, owner_id=owner_id)
     final = get_chat_graph().invoke(
         {
             "question": question,
             "meeting_id": meeting_id,
+            "owner_id": owner_id,
             "context": "",
             "sources": [],
             "answer": "",
@@ -210,6 +215,7 @@ def run_chat(
         answer,
         meeting_id=meeting_id,
         sources=sources,
+        owner_id=owner_id,
     )
     return {
         "session_id": session_id,
@@ -217,5 +223,5 @@ def run_chat(
         "answer": answer,
         "sources": sources,
         "engine": final.get("engine") or "langgraph-chat-llm",
-        "history": db.list_chat_messages(session_id),
+        "history": db.list_chat_messages(session_id, owner_id),
     }

@@ -4,7 +4,7 @@
 
 - Python 3.11+
 - (ASR 실사용) Linux + CUDA GPU, ffmpeg, Hugging Face 토큰
-- (LLM 분석·챗봇) [Ollama](https://ollama.com) 로컬 모델 (기본 `gemma4:12b`, `ollama pull gemma4:12b`). OpenAI API 키로 바꿔 쓸 수도 있습니다
+- (LLM 분석·챗봇) OpenAI API 키 (기본, `OPENAI_API_KEY`). 로컬 [Ollama](https://ollama.com)로 바꿔 쓸 수도 있습니다(선택, `LLM_PROVIDER=ollama`, `ollama pull gemma4:12b`)
 
 ## 2.2 기본 설치
 
@@ -30,11 +30,12 @@ HF_TOKEN=hf_xxx          # pyannote 모델 접근 + 라이선스 동의 필요
 ASR_MODEL_PATH=Qwen/Qwen3-ASR-1.7B
 ALIGNER_MODEL_PATH=Qwen/Qwen3-ForcedAligner-0.6B
 DIARIZE_MODEL_PATH=pyannote/speaker-diarization-community-1
-LLM_PROVIDER=ollama      # ollama(기본) | openai
-OLLAMA_MODEL=gemma4:12b  # `ollama list`에 있는 이름
+LLM_PROVIDER=openai      # openai(기본) | ollama
+OPENAI_API_KEY=sk-xxx    # LLM_PROVIDER=openai일 때 필요
+# OPENAI_MODEL=gpt-5.6-luna
+# OLLAMA_MODEL=gemma4:12b  # LLM_PROVIDER=ollama일 때만. `ollama list`에 있는 이름
 # OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
-# LLM_TIMEOUT_SEC=300    # 로컬 모델 응답 대기 시간
-# OPENAI_API_KEY=sk-xxx  # LLM_PROVIDER=openai일 때만
+# LLM_TIMEOUT_SEC=300    # LLM 응답 대기 시간
 # SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...  # 기본 채널(선택). 웹 Settings ▸ Webhooks에서 여러 채널 등록 가능
 # SLACK_WEB_CHANNELS=false  # 웹에서 채널 등록·삭제 끄기
 # TEAMS_ENABLED=true        # Teams Workflows 웹훅 채널 켜기(기본 꺼짐, 회사 Microsoft 365 계정 필요)
@@ -50,7 +51,22 @@ ADMIN_PASSWORD=8자_이상_비밀번호
 # AUTH_REQUIRED=false    # 로컬 개발 전용: 로그인 끄기
 # SIGNUP_ENABLED=false  # 로그인 화면의 회원가입 끄기(기본 켜짐)
 # SIGNUP_CODE=팀_코드    # 넣으면 이 코드를 아는 사람만 가입. 데모를 밖에 열 때 권장
+# 가입 인증 메일(6자리 코드). 비우면 코드는 백엔드 창에만 출력됨(개발용)
+# SMTP_HOST=smtp.gmail.com
+# SMTP_PORT=587
+# SMTP_USER=meetcap.noreply@gmail.com     # 보내기용 Gmail
+# SMTP_PASSWORD=abcdefghijklmnop          # 그 계정의 앱 비밀번호 16자리(공백 없이)
+# SMTP_FROM=Meetcap <meetcap.noreply@gmail.com>   # 선택
 ```
+
+> **가입 인증 메일 설정 (Gmail, 운영자가 한 번만)**  
+> 가입하는 사람은 아무 설정 없이 메일로 받은 6자리 코드만 입력합니다. 앱 비밀번호는 *보내는* 계정 하나에서만 만듭니다.
+> 1. 보내기용 Gmail 계정을 하나 준비합니다(개인 메인 계정보다 별도 계정 권장: 가입자에게 보낸 사람으로 보임).
+> 2. 그 계정에서 Google 계정 ▸ 보안 ▸ **2단계 인증**을 켭니다(앱 비밀번호의 전제 조건).
+> 3. https://myaccount.google.com/apppasswords 에서 앱 이름(예: Meetcap)을 넣고 만들면 16자리가 나옵니다.
+> 4. 위 `SMTP_*`를 `.env`에 넣고 백엔드를 다시 켭니다. 무료 Gmail은 하루 약 500통까지 보낼 수 있습니다.
+>
+> 코드는 10분 동안 유효하고, 5번 틀리면 가입을 처음부터 다시 해야 합니다. 재발송은 60초 간격입니다.
 
 > 화면을 열면 로그인부터 합니다. 첫 계정(관리자)은 위 `ADMIN_*`로 만들어지고, 다른 사람은 로그인 화면의 **Create one**으로 가입합니다. 아직 workspace가 없어 가입한 사람은 모든 회의를 봅니다(자세한 계획: `docs/06-workspaces-plan.md`).
 
@@ -73,7 +89,7 @@ qwen-asr는 `transformers==4.57.6`을 고정해서, 메인 `.venv`(Whisper·pyan
 - 2번 탭 오디오 업로드: pyannote 화자분리 + Qwen3-ASR
 
 RTX 5060 Laptop(8GB)에서 잰 값: Qwen3-ASR 로드 약 20~24초, GPU 약 4.7GB, 7초 발화 전사 약 1.2초(첫 회 3.3초).
-Qwen3와 Ollama(gemma4:12b, 약 6.5GB)는 8GB에 함께 올라가지 못하므로, 최종 전사 전에 Ollama 모델을 내리고 전사가 끝나면 Qwen3를 내립니다(`ASR_KEEP_LOADED=false`).
+`LLM_PROVIDER=ollama`일 때는 Qwen3와 Ollama(gemma4:12b, 약 6.5GB)가 8GB에 함께 올라가지 못하므로, 최종 전사 전에 Ollama 모델을 내리고 전사가 끝나면 Qwen3를 내립니다(`ASR_KEEP_LOADED=false`).
 
 설정:
 ```env
@@ -130,7 +146,16 @@ curl -X POST http://127.0.0.1:8001/warmup
 curl -X POST http://127.0.0.1:8000/api/v1/chat -H "Content-Type: application/json" -d "{\"question\":\"API 연동 일정\",\"session_id\":\"class\",\"use_llm\":false}"
 ```
 
-답변은 설정한 LLM(기본: 로컬 Ollama)이 만듭니다. Ollama가 꺼져 있으면 502와 함께 연결 안내가 나옵니다.
+답변은 설정한 LLM(기본: OpenAI)이 만듭니다. LLM에 닿지 못하면(키 없음, Ollama 꺼짐 등) 502와 함께 안내가 나옵니다.
+
+## 2.6.2 자동 테스트
+
+설치할 것 없이 돌아갑니다. 진짜 DB(`data/meeting.db`)는 건드리지 않고 임시 폴더 DB를 씁니다.
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests -t .   # 백엔드
+cd web; npm test                                            # 화면 로직 (Node 24 이상)
+```
 
 ## 2.7 문제 해결
 
@@ -138,5 +163,5 @@ curl -X POST http://127.0.0.1:8000/api/v1/chat -H "Content-Type: application/jso
 |------|------|
 | `Qwen3 ASR 로드 실패` | CUDA/vLLM/qwen-asr, `ASR_MODEL_PATH` 확인 |
 | `pyannote 로드 실패` | `HF_TOKEN`, 모델 페이지 라이선스 동의 |
-| LLM 요약 실패 | 키 확인 또는 LLM(기본: Ollama) 실행 상태 확인 |
+| LLM 요약 실패 | `.env`의 `OPENAI_API_KEY` 확인(Ollama를 쓰면 실행 상태 확인) |
 | `ModuleNotFoundError: shared` | 프로젝트 루트에서 실행 |

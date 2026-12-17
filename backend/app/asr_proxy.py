@@ -7,6 +7,8 @@ ASR 서버는 127.0.0.1에만 열어 두고 밖으로 공개하지 않습니다(
 
 from __future__ import annotations
 
+import json
+
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -14,6 +16,14 @@ from fastapi.responses import Response
 from shared import config
 
 router = APIRouter(prefix="/api/v1/asr", tags=["asr"])
+
+# ASR 작업 id → 작업을 만든 계정(users.id). 업로드한 녹음의 전사 결과는 만든 사람만 받습니다.
+_JOB_OWNER: dict[str, int] = {}
+
+
+def _uid(request: Request) -> int:
+    user = getattr(request.state, "user", None) or {}
+    return int(user.get("id") or 0)
 
 # 업로드 전사는 길게 걸릴 수 있습니다(동기 /transcribe). 잡 API는 바로 job_id를 돌려줍니다.
 _TIMEOUT = httpx.Timeout(connect=10.0, read=3600.0, write=3600.0, pool=10.0)
@@ -47,11 +57,20 @@ async def transcribe(request: Request):
 
 @router.post("/jobs/transcribe")
 async def transcribe_job(request: Request):
-    return await _forward(request, "POST", "/jobs/transcribe")
+    resp = await _forward(request, "POST", "/jobs/transcribe")
+    if resp.status_code < 400:
+        try:
+            job_id = json.loads(resp.body).get("job_id")
+        except (ValueError, AttributeError):
+            job_id = None
+        if job_id:
+            _JOB_OWNER[str(job_id)] = _uid(request)
+    return resp
 
 
 @router.get("/jobs/{job_id}")
 async def transcribe_job_status(job_id: str, request: Request):
-    if not job_id.replace("-", "").isalnum():
+    # 남이 만든 작업(또는 백엔드를 다시 켜기 전 작업)은 "없음"과 똑같이 답합니다.
+    if not job_id.replace("-", "").isalnum() or _JOB_OWNER.get(job_id) != _uid(request):
         raise HTTPException(status_code=404, detail="job not found")
     return await _forward(request, "GET", f"/jobs/{job_id}")

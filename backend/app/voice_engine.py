@@ -410,8 +410,9 @@ def normalize_speaker_key(speaker_key: str) -> str:
     return key
 
 
-def enroll_profile(name: str, speaker_key: str, wav: np.ndarray) -> dict[str, Any]:
-    """회의 없이 화자를 저장합니다.
+def enroll_profile(name: str, speaker_key: str, wav: np.ndarray, owner_id: int) -> dict[str, Any]:
+    """회의 없이 화자를 저장합니다. 화자는 owner_id(등록한 사람) 것이고, 녹음은 그 사람 폴더에 둡니다
+    (화자 ID는 사람마다 따로라, 같은 ID를 쓰는 다른 계정의 녹음을 덮어쓰지 않게).
 
     순서: 입력 검사 → 중복 ID 검사 → 임베딩 → 녹음 저장 → DB INSERT.
     임베딩이 실패하면 아무것도 저장하지 않고, INSERT가 실패하면 녹음 파일을 지웁니다.
@@ -423,15 +424,15 @@ def enroll_profile(name: str, speaker_key: str, wav: np.ndarray) -> dict[str, An
     if len(clean_name) > 50:
         raise ValueError(tr("이름은 50자 이내로 입력하세요.", "Keep the name to 50 characters or fewer."))
     key = normalize_speaker_key(speaker_key)
-    if db.speaker_key_exists(key):
+    if db.speaker_key_exists(key, owner_id):
         raise db._duplicate_speaker(key)
     embedding = embed_wave(wav)
-    folder = profile_dir()
+    folder = profile_dir() / str(owner_id)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{_safe_name(key)}.wav"
     _write_wav(path, _peak_norm(_as_float(wav)))
     try:
-        profile = db.add_speaker_profile(key, clean_name, ENROLL_PROMPT, str(path), embedding)
+        profile = db.add_speaker_profile(key, clean_name, ENROLL_PROMPT, str(path), embedding, owner_id)
     except Exception:
         path.unlink(missing_ok=True)
         raise
@@ -439,8 +440,9 @@ def enroll_profile(name: str, speaker_key: str, wav: np.ndarray) -> dict[str, An
     return profile
 
 
-def delete_profile(profile_id: int) -> bool:
-    removed = db.delete_speaker_profile(profile_id)
+def delete_profile(profile_id: int, owner_id: int) -> bool:
+    """남의 화자는 지우지 않고 False(없음과 같음)."""
+    removed = db.delete_speaker_profile(profile_id, owner_id)
     if not removed:
         return False
     if removed.get("audio_path"):

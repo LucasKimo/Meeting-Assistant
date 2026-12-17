@@ -52,7 +52,10 @@ export interface Meeting {
   participants: string[];
   agenda: string;
   status: string;
+  /** Only on single-meeting responses; the list endpoint leaves it out (see utterance_count). */
   transcript?: Utterance[];
+  /** Number of utterances, on list responses (which carry no transcript). */
+  utterance_count?: number;
   summary?: string | null;
   /** One sentence with the meeting's main outcome (written with the summary). */
   headline?: string;
@@ -316,6 +319,8 @@ export interface SlackChannel {
 export interface SlackChannelList {
   channels: SlackChannel[];
   editable: boolean;
+  /** Why channels cannot be changed: "off" = SLACK_WEB_CHANNELS=false. Channels are per person. */
+  reason?: "off" | null;
   /** Teams channels are on (TEAMS_ENABLED in .env). Off = the screens are Slack-only. */
   teams?: boolean;
 }

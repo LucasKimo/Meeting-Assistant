@@ -23,17 +23,18 @@ text 안의 *단어* 는 슬랙 mrkdwn에서 굵은 글씨가 됩니다.
 7. 웹 화면(web/)의 슬랙 보내기 버튼이 POST /api/v1/meetings/{id}/slack 을 호출하고
    그 요청이 이 파일의 post_meeting()으로 들어옵니다.
 
-웹에서 채널 등록 (여러 채널)
+웹에서 채널 등록 (여러 채널, 사람마다 따로)
 ---------------------------
-챗봇 탭의 "채널 관리"에서 이름 + 웹훅 주소를 등록하면 SQLite slack_channels 표에 저장되고,
-보낼 때 드롭다운에서 고릅니다. .env의 SLACK_WEBHOOK_URL은 "기본 채널"로 계속 쓰입니다.
+Settings ▸ Webhooks에서 이름 + 웹훅 주소를 등록하면 SQLite slack_channels 표에 등록한 사람
+(owner_id)과 함께 저장되고, 보낼 때 체크해서 고릅니다. 채널은 등록한 사람만 보고·보내고·지울 수
+있습니다(관리자도 남의 채널은 못 봄). .env의 SLACK_WEBHOOK_URL은 사이트 관리자만 쓰는 "기본 채널"입니다.
 
 보안 규칙
   - https://hooks.slack.com/services/... 형식만 받습니다. 서버가 아무 주소로나
     요청을 보내게 되는 것(SSRF)을 막기 위해서입니다. 리다이렉트도 따라가지 않습니다.
   - 웹훅 원문은 API 응답·오류 문구·로그에 넣지 않습니다. 화면에는 mask_webhook() 결과만 갑니다.
-  - 로그인이 없으므로, 인터넷에 공개할 때는 .env에 SLACK_WEB_CHANNELS=false 를 두어
-    웹 등록·삭제를 끄세요. 로그인을 붙이면 등록·삭제는 관리자 전용으로 바꿉니다.
+  - 로그인한 누구나 자기 채널을 등록·삭제합니다. 웹 등록·삭제를 아예 끄려면
+    .env에 SLACK_WEB_CHANNELS=false (그때도 자기 채널로 보내기는 됩니다).
 
 Teams 채널 (기본 꺼짐: .env TEAMS_ENABLED=true 일 때만)
 ----------
@@ -225,13 +226,24 @@ def _default_channel() -> dict[str, Any] | None:
     }
 
 
-def list_channels() -> list[dict[str, Any]]:
-    items = [_public(c) for c in db.list_slack_channels() if config.TEAMS_ENABLED or _kind(c) != "teams"]
-    default = _default_channel()
+# 채널은 등록한 사람 것입니다. 아래 함수는 모두 owner_id(요청한 사람의 users.id)를 받아
+# 그 사람의 채널만 보고·보내고·지웁니다. .env 기본 채널은 사이트 관리자(is_admin)만 씁니다.
+
+
+def list_channels(owner_id: int, is_admin: bool) -> list[dict[str, Any]]:
+    items = [
+        _public(c) for c in db.list_slack_channels(owner_id) if config.TEAMS_ENABLED or _kind(c) != "teams"
+    ]
+    default = _default_channel() if is_admin else None
     return ([default] if default else []) + items
 
 
-def add_channel(name: str, webhook_url: str) -> dict[str, Any]:
+def delete_channel(channel_id: int, owner_id: int) -> bool:
+    """자기 채널만 지웁니다. 남의 채널이면 없는 것과 같이 False."""
+    return db.delete_slack_channel(channel_id, owner_id)
+
+
+def add_channel(name: str, webhook_url: str, owner_id: int) -> dict[str, Any]:
     cleaned_name = name.strip().lstrip("#").strip()
     if not cleaned_name:
         raise ValueError(tr("채널 이름을 입력하세요.", "Enter a channel name."))
@@ -258,12 +270,15 @@ def add_channel(name: str, webhook_url: str) -> dict[str, Any]:
                 "Use https://hooks.slack.com/services/... or the URL copied from Teams Workflows.",
             )
         )
-    return _public(db.add_slack_channel(cleaned_name, cleaned_url, kind))
+    return _public(db.add_slack_channel(cleaned_name, cleaned_url, owner_id, kind))
 
 
-def _resolve(channel_id: int | None) -> tuple[str, str, str]:
-    """(채널 이름, 웹훅 주소, 종류 'slack'|'teams'). 없으면 LookupError, 설정이 비거나 틀리면 ValueError."""
+def _resolve(channel_id: int | None, owner_id: int, is_admin: bool) -> tuple[str, str, str]:
+    """(채널 이름, 웹훅 주소, 종류 'slack'|'teams'). 없거나 남의 채널이면 LookupError,
+    설정이 비거나 틀리면 ValueError. channel_id None = .env 기본 채널(관리자만)."""
     if channel_id is None:
+        if not is_admin:
+            raise ValueError(tr("보낼 채널을 고르세요.", "Choose a channel."))
         if not config.SLACK_WEBHOOK_URL:
             raise ValueError(
                 tr(
@@ -280,7 +295,7 @@ def _resolve(channel_id: int | None) -> tuple[str, str, str]:
                     "SLACK_WEBHOOK_URL in .env is not a Slack webhook URL.",
                 )
             ) from exc
-    channel = db.get_slack_channel(channel_id)
+    channel = db.get_slack_channel(channel_id, owner_id)
     if not channel:
         raise LookupError(
             tr(
@@ -339,7 +354,7 @@ def _send(webhook: str, text: str) -> None:
         )
 
 
-def post_text(text: str, channel_id: int | None = None) -> dict[str, Any]:
+def post_text(text: str, channel_id: int | None = None, *, owner_id: int, is_admin: bool) -> dict[str, Any]:
     """사용자가 쓴 글 한 덩어리를 고른 채널로 보냅니다. 회의 내용과 무관한 메시지용."""
     cleaned = (text or "").strip()
     if not cleaned:
@@ -351,7 +366,7 @@ def post_text(text: str, channel_id: int | None = None) -> dict[str, Any]:
                 f"The message is too long (max {MAX_TEXT_CHARS} characters).",
             )
         )
-    channel_name, webhook, kind = _resolve(channel_id)
+    channel_name, webhook, kind = _resolve(channel_id, owner_id, is_admin)
     if kind == "teams":
         teams_export.send(webhook, teams_export.text_card(cleaned))
     else:
@@ -359,12 +374,12 @@ def post_text(text: str, channel_id: int | None = None) -> dict[str, Any]:
     return {"ok": True, "channel": channel_name, "kind": kind, "text": cleaned}
 
 
-def post_meeting(meeting_id: int, channel_id: int | None = None) -> dict[str, Any]:
+def post_meeting(meeting_id: int, channel_id: int | None = None, *, owner_id: int, is_admin: bool) -> dict[str, Any]:
     """회의 한 건을 고른 채널(없으면 .env 기본 채널)의 웹훅으로 보냅니다. Teams 채널이면 카드로."""
     meeting = db.get_meeting(meeting_id)
     if not meeting:
         raise ValueError(tr("회의를 찾을 수 없습니다.", "Meeting not found."))
-    channel_name, webhook, kind = _resolve(channel_id)
+    channel_name, webhook, kind = _resolve(channel_id, owner_id, is_admin)
     if kind == "teams":
         teams_export.send(webhook, teams_export.meeting_card(build_meeting_message(meeting)))
     else:

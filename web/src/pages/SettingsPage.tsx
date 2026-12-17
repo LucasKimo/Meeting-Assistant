@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
+import { ClearablePassword } from "../components/ClearablePassword";
 import { Icon, type IconName } from "../components/Icon";
 import { Section } from "../components/Section";
 import { Status, fail, ok, type StatusMsg } from "../components/Status";
@@ -234,7 +235,7 @@ function PasswordSettings() {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (next.length < 8) return setStatus(fail("Use at least 8 characters for the new password."));
-    if (next !== again) return setStatus(fail("The two new passwords do not match."));
+    if (next !== again) return setStatus(fail("Passwords do not match"));
     setBusy(true);
     try {
       await api.changePassword(current, next);
@@ -256,16 +257,15 @@ function PasswordSettings() {
           {"Current password"}
           {/* "new-password", not "current-password": browsers ignore "off" on password fields and would
               otherwise fill in the saved login password here. The user must type it themselves. */}
-          <input type="password" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="new-password" />
-
+          <ClearablePassword value={current} onChange={setCurrent} autoComplete="new-password" />
         </label>
         <label>
           {"Create new password (8+ characters)"}
-          <input type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" />
+          <ClearablePassword value={next} onChange={setNext} autoComplete="new-password" />
         </label>
         <label>
           {"Confirm new password"}
-          <input type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" />
+          <ClearablePassword value={again} onChange={setAgain} autoComplete="new-password" />
         </label>
         <div>
           <button type="submit" disabled={busy || !current || !next}>
@@ -429,6 +429,7 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
   return (
     <Section>
       <h3 className="settings-subhead">{teams ? "Channels" : "Slack"}</h3>
+      <p className="muted small">{"Your channels are private: only you can see, use or remove them."}</p>
       {loaded && channels.length === 0 && (
         <p className="muted">
           {editable

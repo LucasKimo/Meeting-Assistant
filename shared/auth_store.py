@@ -43,6 +43,19 @@ SCHEMA = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
     """
+    CREATE TABLE IF NOT EXISTS signup_pending (
+        email TEXT PRIMARY KEY COLLATE NOCASE,
+        username TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        expires_at INTEGER NOT NULL,
+        last_sent_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS login_attempts (
         key TEXT PRIMARY KEY,
         failed_count INTEGER NOT NULL DEFAULT 0,
@@ -56,6 +69,14 @@ SCHEMA = (
 def init_schema(conn: sqlite3.Connection) -> None:
     for sql in SCHEMA:
         conn.execute(sql)
+    # email: 가입할 때 받는 이메일(소문자로 저장). 이 칸이 생기기 전 계정(.env 관리자 등)은 NULL.
+    # 한 이메일에 계정 하나(대소문자 무시). 로그인할 때 아이디 대신 쓸 수 있습니다.
+    if "email" not in {row[1] for row in conn.execute("PRAGMA table_info(users)")}:
+        conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email COLLATE NOCASE)"
+        " WHERE email IS NOT NULL AND email <> ''"
+    )
 
 
 def now() -> int:
@@ -111,21 +132,46 @@ def count_users(conn: sqlite3.Connection) -> int:
 
 
 def create_user(
-    conn: sqlite3.Connection, username: str, password: str, display_name: str = "", is_site_admin: bool = False
+    conn: sqlite3.Connection,
+    username: str,
+    password: str,
+    display_name: str = "",
+    is_site_admin: bool = False,
+    email: str | None = None,
+    password_hash: str | None = None,
 ) -> int:
+    """password_hash를 주면 그대로 씀(이메일 인증 대기 중에 미리 해시해 둔 비밀번호)."""
     ts = now()
     cur = conn.execute(
         """
-        INSERT INTO users (username, display_name, password_hash, is_site_admin, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO users (username, display_name, password_hash, is_site_admin, created_at, updated_at, email)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (username, display_name, hash_password(password), int(is_site_admin), ts, ts),
+        (
+            username,
+            display_name,
+            password_hash or hash_password(password),
+            int(is_site_admin),
+            ts,
+            ts,
+            (email or "").strip().lower() or None,
+        ),
     )
     return int(cur.lastrowid)
 
 
 def get_user_by_username(conn: sqlite3.Connection, username: str) -> Optional[sqlite3.Row]:
     return conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+
+
+def get_user_by_email(conn: sqlite3.Connection, email: str) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM users WHERE email = ? COLLATE NOCASE", (email.strip(),)).fetchone()
+
+
+def get_user_by_login(conn: sqlite3.Connection, identifier: str) -> Optional[sqlite3.Row]:
+    """로그인 칸의 값으로 계정 찾기: @가 있으면 이메일, 없으면 아이디(아이디에는 @를 못 씀)."""
+    ident = identifier.strip()
+    return get_user_by_email(conn, ident) if "@" in ident else get_user_by_username(conn, ident)
 
 
 def get_user(conn: sqlite3.Connection, user_id: int) -> Optional[sqlite3.Row]:
@@ -195,6 +241,106 @@ def delete_other_sessions(conn: sqlite3.Connection, user_id: int, keep_hash: str
 
 def purge_expired(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now(),))
+    conn.execute("DELETE FROM signup_pending WHERE expires_at <= ?", (now(),))
+
+
+# ── 이메일 인증 대기 가입 (backend/app/auth.py signup) ─────────
+# 가입 양식을 내면 계정 대신 여기에 저장하고 6자리 코드를 메일로 보냅니다. 코드가 맞아야 계정이 생깁니다.
+# 비밀번호는 해시로만, 코드도 해시로만 저장합니다.
+CODE_TTL = 10 * 60      # 코드 유효 시간
+CODE_MAX_TRIES = 5      # 이만큼 틀리면 대기 가입을 지움(처음부터 다시)
+RESEND_GAP = 60         # 재발송 간격(초)
+
+
+def new_code() -> str:
+    return f"{secrets.randbelow(10**6):06d}"
+
+
+def _code_hash(email: str, code: str) -> str:
+    return hashlib.sha256(f"{email.lower()}:{code}".encode()).hexdigest()
+
+
+def start_signup(
+    conn: sqlite3.Connection, email: str, username: str, display_name: str, password: str
+) -> str:
+    """대기 가입 저장(같은 이메일이면 덮어씀). 새 코드를 돌려줌."""
+    email = email.strip().lower()
+    code = new_code()
+    ts = now()
+    conn.execute(
+        """
+        INSERT INTO signup_pending
+            (email, username, display_name, password_hash, code_hash, attempts, expires_at, last_sent_at, created_at)
+        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+        ON CONFLICT(email) DO UPDATE SET
+            username = excluded.username, display_name = excluded.display_name,
+            password_hash = excluded.password_hash, code_hash = excluded.code_hash, attempts = 0,
+            expires_at = excluded.expires_at, last_sent_at = excluded.last_sent_at, created_at = excluded.created_at
+        """,
+        (email, username, display_name, hash_password(password), _code_hash(email, code), ts + CODE_TTL, ts, ts),
+    )
+    return code
+
+
+def get_pending(conn: sqlite3.Connection, email: str) -> Optional[sqlite3.Row]:
+    row = conn.execute("SELECT * FROM signup_pending WHERE email = ?", (email.strip().lower(),)).fetchone()
+    if row is not None and row["expires_at"] <= now():
+        delete_pending(conn, email)
+        return None
+    return row
+
+
+def pending_username_taken(conn: sqlite3.Connection, username: str, email: str) -> bool:
+    """다른 이메일로 인증 대기 중인 같은 아이디가 있는지(만료 전)."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM signup_pending WHERE username = ? COLLATE NOCASE AND email <> ? AND expires_at > ?",
+            (username, email.strip().lower(), now()),
+        ).fetchone()
+        is not None
+    )
+
+
+def check_code(conn: sqlite3.Connection, email: str, code: str) -> str:
+    """'ok' | 'wrong' | 'gone'(없음·만료·너무 많이 틀림). 틀리면 시도 수를 올리고, 한도면 지움."""
+    row = get_pending(conn, email)
+    if row is None:
+        return "gone"
+    if hmac.compare_digest(row["code_hash"], _code_hash(row["email"], code.strip())):
+        return "ok"
+    attempts = row["attempts"] + 1
+    if attempts >= CODE_MAX_TRIES:
+        delete_pending(conn, email)
+        return "gone"
+    conn.execute("UPDATE signup_pending SET attempts = ? WHERE email = ?", (attempts, row["email"]))
+    return "wrong"
+
+
+def resend_wait(conn: sqlite3.Connection, email: str) -> int:
+    """이 이메일로 코드를 다시 보내려면 기다릴 초(0이면 지금 가능)."""
+    row = get_pending(conn, email)
+    return max(0, row["last_sent_at"] + RESEND_GAP - now()) if row is not None else 0
+
+
+def resend_code(conn: sqlite3.Connection, email: str) -> tuple[str, int]:
+    """(새 코드, 0) 또는 ("", 기다릴 초). 대기 가입이 없으면 ("", -1)."""
+    row = get_pending(conn, email)
+    if row is None:
+        return "", -1
+    wait = row["last_sent_at"] + RESEND_GAP - now()
+    if wait > 0:
+        return "", wait
+    code = new_code()
+    ts = now()
+    conn.execute(
+        "UPDATE signup_pending SET code_hash = ?, attempts = 0, expires_at = ?, last_sent_at = ? WHERE email = ?",
+        (_code_hash(row["email"], code), ts + CODE_TTL, ts, row["email"]),
+    )
+    return code, 0
+
+
+def delete_pending(conn: sqlite3.Connection, email: str) -> None:
+    conn.execute("DELETE FROM signup_pending WHERE email = ?", (email.strip().lower(),))
 
 
 # ── 로그인 실패 잠금 ─────────────────────────────────────────

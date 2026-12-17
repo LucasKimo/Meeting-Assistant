@@ -6,7 +6,7 @@ Ollama는 OpenAI와 같은 모양의 API를 /v1 아래에 엽니다(Chat Complet
 그래서 openai 파이썬 SDK에서 base_url만 Ollama로 바꾸면 코드가 그대로 동작합니다.
 API 키는 검사하지 않지만 SDK가 빈 값을 거부하므로 "ollama"라는 자리표시 값을 넣습니다.
 
-LLM_PROVIDER(기본 ollama)로 고릅니다. openai로 바꾸면 OPENAI_API_KEY가 필요합니다.
+LLM_PROVIDER(기본 openai)로 고릅니다. openai는 OPENAI_API_KEY가 필요하고, ollama(선택)는 키 없이 로컬에서 돕니다.
 json_mode=True이면 response_format=json_object를 보내 모델이 JSON만 내도록 강제합니다.
 작은 로컬 모델은 JSON 앞뒤에 설명을 덧붙이는 경우가 있어 이 옵션이 파싱 실패를 줄입니다.
 """

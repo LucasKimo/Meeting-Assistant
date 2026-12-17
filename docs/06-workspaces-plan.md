@@ -200,3 +200,8 @@ AUTH_REQUIRED=true              # 로컬 개발용으로만 false 허용(경고 
 - 2026-12-01: **회원가입 추가**(요청에 따라 계획의 "공개 가입 없음"을 바꿈). `GET/POST /api/v1/auth/signup`, 로그인 화면의 Create one.
   `SIGNUP_ENABLED`(기본 true), `SIGNUP_CODE`(있으면 코드 필수, 틀리면 로그인과 같은 잠금). 가입하면 바로 로그인, 일반 계정(관리자 아님).
   주의: 2단계 전까지는 가입자가 모든 회의를 봄. 3단계 초대 링크와 함께 가입 방식을 다시 정할 것.
+- 2026-12-16: **2단계를 "계정별 분리"로 먼저 함**(요청: 모든 계정은 서로의 데이터를 볼 수 없음). workspace 없이 `owner_id`(= users.id)로 나눔:
+  meetings·recurring_meetings·speaker_profiles·chat_messages에 칸 추가(speaker_profiles는 `(owner_id, speaker_key)` UNIQUE로 재생성),
+  옛 행은 백업 후 첫 사이트 관리자 것으로. 목록·검색·챗봇은 내 것만, 주소의 id는 `main.py` `_guard_ids`(앱 전체 dependency)가 확인해 남의 것은 404,
+  작업·ASR 작업도 주인만. 사이트 관리자도 남의 데이터 불가. MCP 토큰은 `MCP_USERNAME`(비우면 첫 관리자) 계정으로.
+  팀 workspace가 필요해지면 owner_id 대신 workspace_id로 거르는 쪽으로 넓힐 것. 테스트 `tests/test_account_isolation.py`.

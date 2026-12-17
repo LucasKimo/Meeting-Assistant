@@ -12,7 +12,7 @@
 장치 녹음 회의(refine_capture)는 화자도 다시 정합니다: 녹음 원본을 pyannote로 나눈 뒤
 실시간 라벨과 다수결로 맞춰 Speaker 1, 2…를 바로잡습니다(아래 "종료 후 화자 다시 나누기").
 
-GPU 메모리
+GPU 메모리 (LLM_PROVIDER=ollama일 때만 해당. 기본 openai면 LLM이 GPU를 쓰지 않음)
 ----------
 8GB GPU에서는 Qwen3(약 4.7GB)와 Ollama gemma4:12b(약 6.5GB)가 함께 올라가지 못합니다.
 그래서 Qwen3를 부르기 전에 Ollama 모델을 내리고(llm.unload_local_model), ASR 서버는

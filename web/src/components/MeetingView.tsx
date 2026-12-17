@@ -1,3 +1,4 @@
+import { statusLabel } from "../meetingStatus";
 import type { Meeting, Utterance } from "../types";
 import { SessionChangesView } from "./TaskChanges";
 
@@ -29,7 +30,7 @@ export function MeetingView({ meeting, headless = false }: { meeting: Meeting; h
           <h3>
             {meeting.title}
           </h3>
-          <span className={`badge status-${meeting.status}`}>{meeting.status}</span>
+          <span className={`badge status-${meeting.status}`}>{statusLabel(meeting.status)}</span>
         </header>
       )}
       {headless ? null : meeting.series ? (

@@ -23,7 +23,7 @@ python scripts/run_all.py      # Backend :8000, ASR :8001, Web :5180 을 함께 
 
 | 항목 | 의미 |
 |---|---|
-| `LLM_PROVIDER=openai`, `OPENAI_API_KEY` | 요약·분석에 OpenAI 사용 (없으면 로컬 Ollama 또는 규칙 기반) |
+| `OPENAI_API_KEY` (`LLM_PROVIDER=openai`, 기본) | 요약·분석·챗봇에 OpenAI 사용. 로컬 Ollama는 `LLM_PROVIDER=ollama`(선택) |
 | `HF_TOKEN` | pyannote(화자 임베딩) 모델 다운로드 |
 | `KEEP_LIVE_AUDIO` | `false`면 종료 처리가 모두 성공한 뒤 녹음 파일을 지움 |
 | `SYSTEM_AUDIO_CAPTURE` | 장치 재생음 녹음 사용 여부 (기본 `true`) |

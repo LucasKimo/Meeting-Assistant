@@ -23,6 +23,7 @@ const PATHS = {
   arrowRight: "M4 12h16m-6-6 6 6-6 6",
   arrowUp: "M12 20V4m-6 6 6-6 6 6",
   plus: "M12 5v14M5 12h14",
+  x: "M6 6l12 12M18 6 6 18",
   logout: "M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M9 16l-4-4 4-4m-4 4h11",
   list: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
   send: "M4 12 20 4l-6 16-3-7-7-1Z",

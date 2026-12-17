@@ -4,6 +4,7 @@ import { Icon } from "../components/Icon";
 import { Section } from "../components/Section";
 import { Status, busy, fail, ok, type StatusMsg } from "../components/Status";
 import { EvidenceList, TaskLine, formatValue } from "../components/TaskChanges";
+import { statusLabel } from "../meetingStatus";
 import type { Series, SeriesDetail, TrackedTask } from "../types";
 
 interface Props {
@@ -269,11 +270,11 @@ function SeriesView({
                       <span className="muted">{`Session ${s.session_no}`}</span> {s.title}
                     </span>
                     <span className="row-short">
-                      {s.summary ? s.summary.split("\n")[0].slice(0, 140) : `${s.utterances} utterances · not analyzed yet`}
+                      {s.summary ? s.summary.split("\n")[0].slice(0, 140) : `${s.utterances} utterances · not summarized yet`}
                     </span>
                   </span>
                   <span className="row-meta">
-                    <span className={`badge status-${s.status}`}>{s.status}</span>
+                    <span className={`badge status-${s.status}`}>{statusLabel(s.status)}</span>
                     <span className="muted small">{s.created_at.slice(0, 16)}</span>
                   </span>
                 </button>

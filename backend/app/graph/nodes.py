@@ -3,7 +3,7 @@
 노드는 "상태를 받아, 바꿀 칸만 dict로 돌려주는 함수"입니다.
 전체 MeetingState를 다시 조립하지 않습니다. 합치기는 workflow.py의 그래프가 합니다.
 
-요약·결정·액션은 LLM(기본: 로컬 Ollama, shared/llm.py)으로 만듭니다.
+요약·결정·액션은 LLM(기본: OpenAI, shared/llm.py)으로 만듭니다.
 모델에게 "JSON만 답하라"고 시키고, 그 JSON을 파싱해 상태 칸에 넣습니다.
 마크다운 코드펜스(```json)로 감싸는 경우가 있어 _llm_json이 껍질을 벗깁니다.
 

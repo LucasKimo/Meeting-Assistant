@@ -91,11 +91,12 @@ export const api = {
     request<{ user: AuthUser }>("/api/v1/auth/login", json("POST", { username, password })),
   logout: () => request<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" }),
   signupInfo: () => request<{ enabled: boolean; code_required: boolean }>("/api/v1/auth/signup"),
-  signup: (username: string, displayName: string, password: string, code: string) =>
-    request<{ user: AuthUser }>(
-      "/api/v1/auth/signup",
-      json("POST", { username, display_name: displayName, password, code }),
-    ),
+  // Sign-up sends a 6-digit code to the email; the account is created only by verifySignup.
+  signup: (username: string, email: string, password: string, code: string) =>
+    request<{ pending: true; email: string }>("/api/v1/auth/signup", json("POST", { username, email, password, code })),
+  verifySignup: (email: string, code: string) =>
+    request<{ user: AuthUser }>("/api/v1/auth/signup/verify", json("POST", { email, code })),
+  resendSignup: (email: string) => request<{ ok: boolean }>("/api/v1/auth/signup/resend", json("POST", { email })),
   updateMe: (displayName: string) =>
     request<{ user: AuthUser }>("/api/v1/auth/me", json("PATCH", { display_name: displayName })),
   changePassword: (current: string, next: string) =>

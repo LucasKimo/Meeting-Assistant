@@ -375,6 +375,9 @@ input, select, textarea {
 }
 input:hover, select:hover, textarea:hover { border-color: var(--ink-soft); }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 10%, transparent); }
+/* A field flagged by its form (e.g. left empty on Create Account): red border, also on hover/focus. */
+input[aria-invalid="true"], input[aria-invalid="true"]:hover { border-color: var(--danger); }
+input[aria-invalid="true"]:focus { border-color: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 15%, transparent); }
 input::placeholder, textarea::placeholder { color: var(--placeholder); opacity: 1; }
 /* Own chevron instead of the browser's, so it sits 16px in from the right edge (the native arrow
    hugs the border). Two colors: the arrow is an image and cannot follow currentColor. */
@@ -452,6 +455,9 @@ button.link:hover:not(:disabled) { background: none; border-color: transparent; 
 .status-busy { color: var(--ink-soft); }
 .status-ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 9%, var(--surface)); }
 .status-error { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--surface)); }
+/* Error: red "!" disc on the left, text beside it (wraps under itself, not under the icon). */
+.status-error { display: flex; align-items: flex-start; gap: 8px; }
+.status-icon { flex: none; margin-top: 0.12em; }
 
 /* ── Voice enrollment ───────────────────────────────────────── */
 .checklist { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
@@ -901,3 +907,6 @@ button.session-row:hover:not(:disabled) { background: var(--hover); color: var(-
   .chat-home.empty .chat-mobile-bar { position: absolute; top: 0; left: var(--gutter); right: var(--gutter); }
   .chat-home.empty { position: relative; }
 }
+
+/* Sign-up email code (LoginPage VerifyEmail) */
+.code-input { font-size: 1.4rem; letter-spacing: 0.4em; text-align: center; font-variant-numeric: tabular-nums; }

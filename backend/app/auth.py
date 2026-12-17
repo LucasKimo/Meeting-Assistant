@@ -25,6 +25,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from backend.app import mailer
 from shared import auth_store, config, db
 from shared.i18n import tr
 
@@ -39,6 +40,8 @@ _PUBLIC = {
     ("GET", "/api/v1/auth/me"),
     ("GET", "/api/v1/auth/signup"),
     ("POST", "/api/v1/auth/signup"),
+    ("POST", "/api/v1/auth/signup/verify"),
+    ("POST", "/api/v1/auth/signup/resend"),
     ("GET", "/health"),
 }
 
@@ -53,6 +56,7 @@ def bootstrap() -> None:
     with db.connect() as conn:
         auth_store.purge_expired(conn)
         if auth_store.count_users(conn) > 0:
+            db.claim_orphans(conn)
             return
         if not config.ADMIN_PASSWORD:
             print(
@@ -67,6 +71,21 @@ def bootstrap() -> None:
             conn, config.ADMIN_USERNAME, config.ADMIN_PASSWORD, display_name=config.ADMIN_USERNAME, is_site_admin=True
         )
         print(f"[auth] Created the first admin account '{config.ADMIN_USERNAME}'. Change its password after logging in.")
+        # 주인 없는 옛 데이터(회의·정기 회의·저장 화자·채팅·채널)는 첫 사이트 관리자 것이 됩니다.
+        db.claim_orphans(conn)
+
+
+def _mcp_user() -> dict[str, Any]:
+    """MCP 토큰으로 들어온 요청이 쓸 계정. .env MCP_USERNAME, 비우면 첫 사이트 관리자.
+    그 계정의 데이터만 보입니다(계정이 없으면 id 0: 아무 데이터도 없음)."""
+    with db.connect() as conn:
+        row = auth_store.get_user_by_username(conn, config.MCP_USERNAME) if config.MCP_USERNAME else None
+        if row is None and not config.MCP_USERNAME:
+            first = conn.execute("SELECT MIN(id) FROM users WHERE is_site_admin = 1").fetchone()[0]
+            row = auth_store.get_user(conn, first) if first is not None else None
+    if row is None:
+        return {"id": 0, "username": "mcp", "display_name": "MCP", "is_site_admin": False}
+    return auth_store.public_user(row)
 
 
 # ── 요청 검사 ────────────────────────────────────────────────
@@ -115,7 +134,7 @@ async def auth_middleware(request: Request, call_next):
     if not config.AUTH_REQUIRED or (request.method, path) in _PUBLIC:
         return await call_next(request)
     if bearer:
-        request.state.user = {"id": 0, "username": "mcp", "display_name": "MCP", "is_site_admin": True}
+        request.state.user = _mcp_user()
         return await call_next(request)
 
     with db.connect() as conn:
@@ -162,7 +181,7 @@ def _set_cookie(request: Request, response: Response, token: str) -> None:
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=64)
+    username: str = Field(..., min_length=1, max_length=254)  # 아이디 또는 이메일
     password: str = Field(..., min_length=1, max_length=256)
 
 
@@ -177,29 +196,44 @@ class ProfileUpdate(BaseModel):
 
 class SignupRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
-    display_name: str = Field(..., min_length=1, max_length=50)
+    email: str = Field(..., min_length=1, max_length=254)
+    display_name: str = Field("", max_length=50)  # 비우면 아이디가 이름(나중에 Profile에서 바꿈)
     password: str = Field(..., min_length=1, max_length=256)
     code: str = Field("", max_length=200)
 
 
-# 아이디: 3~32자, 영문·숫자·. _ - (로그인할 때 대소문자 구분 없음)
+class SignupVerifyRequest(BaseModel):
+    email: str = Field(..., min_length=1, max_length=254)
+    code: str = Field(..., min_length=1, max_length=12)
+
+
+class SignupResendRequest(BaseModel):
+    email: str = Field(..., min_length=1, max_length=254)
+
+
+# 아이디: 3~32자, 영문·숫자·. _ - (로그인할 때 대소문자 구분 없음). @를 못 쓰므로 로그인 칸의
+# "@ 있음 = 이메일"과 겹치지 않습니다.
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$")
+# 이메일: 모양만 봅니다(인증 메일은 아직 없음).
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
-_BAD_LOGIN = ("아이디 또는 비밀번호가 틀렸습니다.", "Wrong username or password.")
+_BAD_LOGIN = ("아이디(이메일) 또는 비밀번호가 틀렸습니다.", "Wrong username/email or password.")
 
 
 @router.post("/login")
 def login(payload: LoginRequest, request: Request, response: Response):
-    username = payload.username.strip()
-    keys = [f"user:{username.lower()}", f"ip:{_client_ip(request)}"]
+    identifier = payload.username.strip()  # 아이디 또는 이메일
     # 예외를 db.connect() 블록 안에서 던지면 실패 기록까지 롤백되므로, 블록을 닫은 뒤에 던집니다.
     wait = 0
     token = ""
     with db.connect() as conn:
+        user = auth_store.get_user_by_login(conn, identifier)
+        # 잠금은 계정 단위: 아이디로 하든 이메일로 하든 같은 열쇠(같은 계정)로 셉니다.
+        account = (user["username"] if user is not None else identifier).lower()
+        keys = [f"user:{account}", f"ip:{_client_ip(request)}"]
         wait = auth_store.locked_for(conn, keys)
         if not wait:
-            user = auth_store.get_user_by_username(conn, username)
             if user is None:
                 auth_store.burn_time(payload.password)
                 ok = False
@@ -288,9 +322,10 @@ def signup(payload: SignupRequest, request: Request, response: Response):
         raise HTTPException(status_code=403, detail=tr("회원가입이 꺼져 있습니다. 관리자에게 계정을 요청하세요.", "Sign-up is turned off. Ask your admin for an account."))
     keys = [f"signup-ip:{_client_ip(request)}"]
     username = payload.username.strip()
-    name = " ".join(payload.display_name.split())
+    email = payload.email.strip().lower()
+    name = " ".join(payload.display_name.split()) or username
     error: tuple[int, str] | None = None
-    token = ""
+    code = ""
     with db.connect() as conn:
         wait = auth_store.locked_for(conn, keys)
         if wait:
@@ -300,24 +335,126 @@ def signup(payload: SignupRequest, request: Request, response: Response):
             error = (403, tr("가입 코드가 틀렸습니다.", "Wrong sign-up code."))
         elif not _USERNAME_RE.fullmatch(username):
             error = (400, tr("아이디는 3~32자의 영문·숫자·. _ - 로 정하세요.", "Use 3–32 letters, numbers, dots, underscores or dashes for the username."))
-        elif not name:
-            error = (400, tr("이름을 입력하세요.", "Enter your name."))
+        elif not _EMAIL_RE.fullmatch(email):
+            error = (400, tr("이메일 주소를 확인하세요 (예: name@example.com).", "Enter a valid email address (e.g. name@example.com)."))
+        elif auth_store.get_user_by_email(conn, email) is not None:
+            error = (409, tr("이미 쓰고 있는 이메일입니다.", "That email is already in use."))
         elif len(payload.password) < 8:
             error = (400, tr("비밀번호는 8자 이상으로 정하세요.", "Use at least 8 characters for the password."))
         elif payload.password.lower() == username.lower():
             error = (400, tr("비밀번호를 아이디와 다르게 정하세요.", "The password must differ from the username."))
+        elif auth_store.get_user_by_username(conn, username) is not None or auth_store.pending_username_taken(
+            conn, username, email
+        ):
+            error = (409, tr("이미 쓰고 있는 아이디입니다.", "That username is taken."))
+        elif (resend_wait := auth_store.resend_wait(conn, email)) > 0:
+            # 같은 주소로 양식을 계속 내서 메일 폭탄을 만들지 못하게(재발송과 같은 60초 간격)
+            error = (429, tr(f"방금 코드를 보냈습니다. {resend_wait}초 뒤에 다시 하세요.", f"A code was just sent. Try again in {resend_wait} seconds."))
         else:
+            # 계정은 아직 만들지 않음: 이메일로 받은 코드를 넣어야 생김(signup_verify).
+            code = auth_store.start_signup(conn, email, username, name, payload.password)
+            # 메일 보낸 횟수를 IP별로 셈: 인증 없이 5통 넘게 보내면 잠깐 잠김(인증하면 초기화)
+            auth_store.record_failure(conn, keys)
+    if error:
+        raise HTTPException(status_code=error[0], detail=error[1])
+    _send_code(email, code)
+    return {"pending": True, "email": email}
+
+
+def _send_code(email: str, code: str) -> None:
+    """인증 코드 메일. 메일 설정이 없으면(개발용) 서버 창에만 출력합니다."""
+    if not mailer.is_configured():
+        print(f"[auth] No SMTP settings in .env, so no email was sent. Sign-up code for {email}: {code}")
+        return
+    subject = tr(f"Meetcap 인증 코드: {code}", f"Your Meetcap code: {code}")
+    text = tr(
+        f"Meetcap 가입 인증 코드입니다.\n\n    {code}\n\n10분 동안 유효합니다. 직접 가입한 것이 아니면 이 메일을 무시하세요.",
+        f"Your Meetcap sign-up code is:\n\n    {code}\n\nIt is valid for 10 minutes. If you did not sign up, ignore this email.",
+    )
+    html = (
+        '<div style="font-family:sans-serif;font-size:15px;color:#222">'
+        f"<p>{tr('Meetcap 가입 인증 코드입니다.', 'Your Meetcap sign-up code is:')}</p>"
+        f'<p style="font-size:32px;font-weight:700;letter-spacing:6px">{code}</p>'
+        f"<p style=\"color:#666\">{tr('10분 동안 유효합니다. 직접 가입한 것이 아니면 이 메일을 무시하세요.', 'It is valid for 10 minutes. If you did not sign up, ignore this email.')}</p>"
+        "</div>"
+    )
+    try:
+        mailer.send_mail(email, subject, text, html)
+    except (RuntimeError, ValueError) as exc:
+        print(f"[auth] Could not send the sign-up email: {exc}")
+        raise HTTPException(
+            status_code=502,
+            detail=tr("인증 메일을 보내지 못했습니다. 잠시 뒤 다시 하거나 관리자에게 알려 주세요.", "Could not send the verification email. Try again later or tell your admin."),
+        ) from None
+
+
+_CODE_GONE = (
+    "코드가 만료됐거나 너무 많이 틀렸습니다. 가입을 처음부터 다시 하세요.",
+    "The code expired or was entered wrong too many times. Start the sign-up again.",
+)
+
+
+@router.post("/signup/verify")
+def signup_verify(payload: SignupVerifyRequest, request: Request, response: Response):
+    """메일로 받은 코드가 맞으면 계정을 만들고 로그인합니다."""
+    if not config.SIGNUP_ENABLED:
+        raise HTTPException(status_code=403, detail=tr("회원가입이 꺼져 있습니다.", "Sign-up is turned off."))
+    email = payload.email.strip().lower()
+    # 코드 맞히기 잠금은 메일 보내기 잠금(signup-ip)과 따로 셈. 코드 하나는 5번 틀리면 폐기되고,
+    # 이 IP 잠금은 여러 주소를 돌려 가며 맞히는 것을 늦춥니다.
+    keys = [f"verify-ip:{_client_ip(request)}"]
+    error: tuple[int, str] | None = None
+    token = ""
+    user = None
+    with db.connect() as conn:
+        wait = auth_store.locked_for(conn, keys)
+        result = "" if wait else auth_store.check_code(conn, email, payload.code)
+        if wait:
+            error = (429, tr(f"시도가 너무 많습니다. {wait}초 뒤에 다시 하세요.", f"Too many attempts. Try again in {wait} seconds."))
+        elif result == "wrong":
+            auth_store.record_failure(conn, keys)
+            error = (400, tr("코드가 틀렸습니다.", "That code is wrong."))
+        elif result == "gone":
+            auth_store.record_failure(conn, keys)
+            error = (410, tr(*_CODE_GONE))
+        else:
+            pending = auth_store.get_pending(conn, email)
             try:
-                user_id = auth_store.create_user(conn, username, payload.password, display_name=name)
+                user_id = auth_store.create_user(
+                    conn,
+                    pending["username"],
+                    "",
+                    display_name=pending["display_name"],
+                    email=email,
+                    password_hash=pending["password_hash"],
+                )
             except sqlite3.IntegrityError:
-                error = (409, tr("이미 쓰고 있는 아이디입니다.", "That username is taken."))
+                # 기다리는 사이 다른 사람이 같은 아이디·이메일로 가입을 끝냄
+                auth_store.delete_pending(conn, email)
+                error = (409, tr("그 사이 같은 아이디나 이메일로 가입된 계정이 있습니다. 다시 가입하세요.", "Someone signed up with that username or email in the meantime. Sign up again."))
             else:
-                auth_store.clear_failures(conn, keys)
+                auth_store.delete_pending(conn, email)
+                auth_store.clear_failures(conn, keys + [f"signup-ip:{_client_ip(request)}"])
                 token = auth_store.create_session(conn, user_id, config.SESSION_DAYS, request.headers.get("user-agent", ""))
                 user = auth_store.get_user(conn, user_id)
     if error:
         raise HTTPException(status_code=error[0], detail=error[1])
     _set_cookie(request, response, token)
-    print(f"[auth] New account '{username}' signed up.")
+    print(f"[auth] New account '{user['username']}' signed up (email verified).")
     return {"user": auth_store.public_user(user)}
+
+
+@router.post("/signup/resend")
+def signup_resend(payload: SignupResendRequest):
+    if not config.SIGNUP_ENABLED:
+        raise HTTPException(status_code=403, detail=tr("회원가입이 꺼져 있습니다.", "Sign-up is turned off."))
+    email = payload.email.strip().lower()
+    with db.connect() as conn:
+        code, wait = auth_store.resend_code(conn, email)
+    if wait < 0:
+        raise HTTPException(status_code=410, detail=tr(*_CODE_GONE))
+    if wait > 0:
+        raise HTTPException(status_code=429, detail=tr(f"{wait}초 뒤에 다시 보낼 수 있습니다.", f"You can resend in {wait} seconds."))
+    _send_code(email, code)
+    return {"ok": True}
 
