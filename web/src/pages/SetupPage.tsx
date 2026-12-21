@@ -125,6 +125,12 @@ function CreateMeeting({ rev, onCreated, sessionFor, onSessionForChange, onManag
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const prefilled = useRef(false);
   const [seriesList, setSeriesList] = useState<Series[]>([]);
+  // "+ Create new recurring meeting" picked in the Meeting select: the recurring meeting is made together
+  // with its first session when the form is sent.
+  const [newSeries, setNewSeries] = useState(false);
+  const [seriesName, setSeriesName] = useState("");
+  const [seriesDescription, setSeriesDescription] = useState("");
+  const [seriesNameMissing, setSeriesNameMissing] = useState(false);
 
   useEffect(() => {
     api
@@ -132,6 +138,11 @@ function CreateMeeting({ rev, onCreated, sessionFor, onSessionForChange, onManag
       .then(setSeriesList)
       .catch(() => setSeriesList([]));
   }, [rev, sessionFor?.id]);
+
+  // Picking an existing recurring meeting elsewhere (e.g. "Start new session") leaves new-series mode.
+  useEffect(() => {
+    if (sessionFor) setNewSeries(false);
+  }, [sessionFor]);
 
   const series = sessionFor ? (seriesList.find((s) => s.id === sessionFor.id) ?? sessionFor) : null;
   const nextNo = (series?.session_count ?? 0) + 1;
@@ -177,14 +188,38 @@ function CreateMeeting({ rev, onCreated, sessionFor, onSessionForChange, onManag
       .split(",")
       .map((p) => p.trim())
       .filter(Boolean);
-    if (!title.trim()) return setStatus(fail("Enter a title."));
+    const name = seriesName.trim().replace(/\s+/g, " ");
+    // A new recurring meeting: the title may stay empty and becomes "<name> — Session 1".
+    const finalTitle = title.trim() || (newSeries && name ? `${name} — Session 1` : "");
+    if (newSeries && !name) {
+      setSeriesNameMissing(true);
+      return setStatus(fail("Enter a name for the recurring meeting."));
+    }
+    if (newSeries && seriesList.some((s) => s.name.trim().toLowerCase() === name.toLowerCase())) {
+      return setStatus(fail(`You already have a recurring meeting named “${name}”. Pick it from the Meeting list.`));
+    }
+    if (!finalTitle) return setStatus(fail("Enter a title."));
     const speakerIds = saved.filter((s) => picked.has(s.id)).map((s) => s.id);
-    setStatus(busy("Creating the meeting…"));
+    setStatus(busy(newSeries ? "Creating the recurring meeting…" : "Creating the meeting…"));
+    // The recurring meeting this meeting joins: an existing one, or the one made just now.
+    let target = series;
     try {
-      const meeting = await api.createMeeting(title.trim(), people, agenda, speakerIds, series?.id ?? null);
+      if (newSeries) {
+        target = await api.createSeries(name, seriesDescription.trim());
+        // If creating the session fails below, a retry joins this recurring meeting instead of making a second one.
+        setNewSeries(false);
+        setSeriesName("");
+        setSeriesDescription("");
+        onSessionForChange(target);
+      }
+      const meeting = await api.createMeeting(finalTitle, people, agenda, speakerIds, target?.id ?? null);
       setCreated(await api.getMeeting(meeting.id));
       setPicked(new Set());
-      const what = series ? `Session ${nextNo} of ${series.name}` : `one-off meeting “${meeting.title}”`;
+      const what = !target
+        ? `one-off meeting “${meeting.title}”`
+        : target !== series
+          ? `the recurring meeting “${target.name}” and its first session`
+          : `Session ${nextNo} of ${target.name}`;
       setStatus(
         ok(
           people.length === 0 && speakerIds.length === 0
@@ -194,7 +229,7 @@ function CreateMeeting({ rev, onCreated, sessionFor, onSessionForChange, onManag
               : `Created ${what}. Enroll the new participants' voices below.`,
         ),
       );
-      if (series) onSessionForChange(null);
+      if (target) onSessionForChange(null);
       await onCreated(meeting);
     } catch (err) {
       setStatus(fail(`Could not create the meeting: ${errorMessage(err)}`));
@@ -202,52 +237,93 @@ function CreateMeeting({ rev, onCreated, sessionFor, onSessionForChange, onManag
   }
 
   return (
-    <Section title={series ? `New Session · ${series.name}` : "Create Meeting"}
+    <Section
+      title={newSeries ? "New Recurring Meeting" : series ? `New Session · ${series.name}` : "Create Meeting"}
     >
       <form onSubmit={submit} className="stack">
         <label>
           {"Meeting"}
           <select
-            value={series?.id ?? ""}
+            value={newSeries ? "new" : (series?.id ?? "")}
             onChange={(e) => {
+              if (e.target.value === "new") {
+                onSessionForChange(null);
+                setNewSeries(true);
+                setSeriesNameMissing(false);
+                setTitle("");
+                return;
+              }
+              setNewSeries(false);
               const id = e.target.value ? Number(e.target.value) : null;
               const next = seriesList.find((s) => s.id === id) ?? null;
               onSessionForChange(next);
               if (!next) setTitle("");
             }}
           >
-            {/* Default: a new one-off meeting. Recurring meetings are grouped below it. */}
-            <option value="">{"New Meeting"}</option>
+            {/* Default: a one-off meeting (not part of a recurring meeting). Recurring meetings are grouped below it. */}
+            <option value="">{"One-off meeting"}</option>
             {(() => {
               // Until the list loads, keep the attached recurring meeting selectable so the
-              // select never shows "New Meeting" for a session that is attached.
+              // select never shows "One-off meeting" for a session that is attached.
               const options =
                 series && !seriesList.some((s) => s.id === series.id) ? [series, ...seriesList] : seriesList;
               return (
-                options.length > 0 && (
-                  <optgroup label={"Recurring"}>
-                    {options.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {`${s.name} · next session ${(s.session_count ?? 0) + 1}`}
-                      </option>
-                    ))}
-                  </optgroup>
-                )
+                <optgroup label={"Recurring"}>
+                  {options.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {`${s.name} · next session ${(s.session_count ?? 0) + 1}`}
+                    </option>
+                  ))}
+                  <option value="new">{"+ Create new recurring meeting"}</option>
+                </optgroup>
               );
             })()}
           </select>
         </label>
-        {series && (
+        {series && !newSeries && (
           <p className="muted small">
             {`This creates session ${nextNo} of “${series.name}”. When it ends, its tasks are compared with the ones this recurring meeting tracks.`}
           </p>
+        )}
+        {newSeries && (
+          <>
+            <label>
+              {"Recurring meeting name"}
+              <input
+                value={seriesName}
+                onChange={(e) => {
+                  setSeriesName(e.target.value);
+                  if (e.target.value.trim()) setSeriesNameMissing(false);
+                }}
+                placeholder={"e.g. Weekly Sync"}
+                maxLength={100}
+                autoFocus
+                aria-invalid={seriesNameMissing && !seriesName.trim() ? true : undefined}
+              />
+            </label>
+            {/* Same fields as Meetings ▸ Recurring ▸ New recurring meeting. */}
+            <label>
+              {"Description (optional)"}
+              <input
+                value={seriesDescription}
+                onChange={(e) => setSeriesDescription(e.target.value)}
+                placeholder={"e.g. Monday sync for the platform team"}
+                maxLength={500}
+              />
+            </label>
+            <p className="muted small">
+              {"This makes a new recurring meeting and this meeting becomes its session 1. Later sessions track the same tasks. You can also find it under Meetings ▸ Recurring."}
+            </p>
+          </>
         )}
         <label>
           {"Title"}
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder={"e.g. Sprint planning"}
+            placeholder={
+              newSeries ? `${seriesName.trim() || "Weekly Sync"} — Session 1` : "e.g. Sprint planning"
+            }
           />
         </label>
         <fieldset className="speaker-picker">
@@ -292,7 +368,7 @@ function CreateMeeting({ rev, onCreated, sessionFor, onSessionForChange, onManag
         </label>
         <div>
           <button type="submit" disabled={status?.tone === "busy"}>
-            {series ? "Create session" : "Create meeting"}
+            {newSeries ? "Create recurring meeting" : series ? "Create session" : "Create meeting"}
           </button>
         </div>
       </form>

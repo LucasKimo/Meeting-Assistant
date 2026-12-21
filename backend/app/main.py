@@ -15,6 +15,8 @@ CORS는 웹 화면(다른 포트)의 브라우저 요청을 받기 위한 허용
   POST /api/v1/meetings/{id}/slack   슬랙/Teams 채널로 보내기 (body.channel_id로 채널 선택)
   GET/POST/DELETE /api/v1/slack/channels  웹에서 등록한 슬랙·Teams 채널 (주소는 가려서 응답, kind로 구분)
   POST /api/v1/slack/message         직접 쓴 메시지를 채널로 보내기
+  POST /api/v1/meetings/{id}/email   회의 요약을 이메일 한 통으로 (body.recipient_ids / addresses, backend/app/email_export.py)
+  GET/POST/PUT/DELETE /api/v1/email/recipients  내 메일 주소록(추가·수정·삭제) + 메일 설정 상태
   POST /api/v1/auth/login · logout · password, GET/PATCH /api/v1/auth/me   로그인(backend/app/auth.py)
   /api/v1/asr/*                      로그인 확인 후 ASR 서버로 중계(backend/app/asr_proxy.py)
   ※ /health와 로그인 API 말고는 모두 로그인 필요. 상태를 바꾸는 요청은 X-Requested-With: meetcap 필요
@@ -54,7 +56,7 @@ from asr.app.services.audio_utils import load_audio_bytes_16k  # noqa: E402
 from backend.app import voice_engine  # noqa: E402
 from backend.app.graph.chat import run_chat  # noqa: E402
 from backend.app.graph.workflow import run_meeting_analysis  # noqa: E402
-from backend.app import asr_proxy, auth, final_asr, slack_export, system_capture, task_tracking  # noqa: E402
+from backend.app import asr_proxy, auth, email_export, final_asr, slack_export, system_capture, task_tracking  # noqa: E402
 from shared import config, db, llm  # noqa: E402
 from shared.i18n import reset_lang, set_lang, tr  # noqa: E402
 from shared.jobs import JobStore  # noqa: E402
@@ -62,6 +64,8 @@ from shared.schemas import (  # noqa: E402
     AnalyzeRequest,
     ChatMessageCreate,
     ChatRequest,
+    EmailRecipientCreate,
+    EmailSendRequest,
     HealthResponse,
     MeetingCreate,
     MeetingUpdate,
@@ -635,6 +639,64 @@ def remove_slack_channel(channel_id: int, request: Request):
     if not slack_export.delete_channel(channel_id, owner_id):
         raise HTTPException(status_code=404, detail="Channel not found")
     return {"deleted": True, "id": channel_id}
+
+
+# ── 회의 메일 (backend/app/email_export.py) ──────────────────
+
+
+@app.post("/api/v1/meetings/{meeting_id}/email")
+def send_meeting_email(meeting_id: int, payload: EmailSendRequest, request: Request):
+    """회의 요약을 메일 한 통으로(받는 사람 모두 To). 남의 회의는 _guard_ids가 먼저 404로 막습니다."""
+    owner_id, _ = _owner(request)
+    try:
+        return email_export.send_meeting(meeting_id, owner_id, payload.recipient_ids, payload.addresses)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except email_export.RateLimited as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except ValueError as exc:  # NotConfigured 포함
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001  SMTP 실패(문구에 비밀값 없음)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/email/recipients")
+def email_recipients(request: Request):
+    owner_id, _ = _owner(request)
+    return {"recipients": db.list_email_recipients(owner_id), **email_export.status()}
+
+
+@app.post("/api/v1/email/recipients")
+def add_email_recipient(payload: EmailRecipientCreate, request: Request):
+    owner_id, _ = _owner(request)
+    try:
+        return email_export.add_recipient(owner_id, payload.name, payload.address)
+    except ValueError as exc:
+        status = 409 if isinstance(exc, db.DuplicateRecipientError) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+@app.put("/api/v1/email/recipients/{recipient_id}")
+def edit_email_recipient(recipient_id: int, payload: EmailRecipientCreate, request: Request):
+    owner_id, _ = _owner(request)
+    try:
+        updated = email_export.update_recipient(owner_id, recipient_id, payload.name, payload.address)
+    except ValueError as exc:
+        status = 409 if isinstance(exc, db.DuplicateRecipientError) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    # 남의 주소 id도 "없음"(404)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Recipient not found")
+    return updated
+
+
+@app.delete("/api/v1/email/recipients/{recipient_id}")
+def remove_email_recipient(recipient_id: int, request: Request):
+    owner_id, _ = _owner(request)
+    # 남의 주소 id도 "없음"(404)
+    if not db.delete_email_recipient(recipient_id, owner_id):
+        raise HTTPException(status_code=404, detail="Recipient not found")
+    return {"deleted": True, "id": recipient_id}
 
 
 @app.post("/api/v1/chat")

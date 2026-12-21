@@ -92,6 +92,7 @@ class Isolation(unittest.TestCase):
             ("POST", f"/api/v1/meetings/{m}/speakers/rename", {"renames": {"Speaker 1": "X"}}),
             ("POST", f"/api/v1/meetings/{m}/headline", None),
             ("POST", f"/api/v1/meetings/{m}/slack", {}),
+            ("POST", f"/api/v1/meetings/{m}/email", {"addresses": ["someone@example.com"]}),
             ("POST", f"/api/v1/meetings/{m}/finish", None),
             ("POST", f"/api/v1/jobs/finish/{m}", None),
             ("PUT", f"/api/v1/meetings/{m}/transcript", {"meeting_id": m, "utterances": []}),

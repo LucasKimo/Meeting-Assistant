@@ -7,6 +7,7 @@ import { ProgressBar, fromJob, type Progress } from "../components/ProgressBar";
 import { Status, fail, ok, type StatusMsg } from "../components/Status";
 import { Section } from "../components/Section";
 import { SlackPanel, channelLabel } from "../components/SlackPanel";
+import { EmailPanel } from "../components/EmailPanel";
 import type { Meeting, SlackChannel } from "../types";
 
 interface Props {
@@ -14,8 +15,8 @@ interface Props {
   /** Bumps whenever any tab changes a meeting (e.g. "End meeting and create notes" in step 3). */
   rev: number;
   onUpdated: () => void;
-  /** Go to Settings ▸ Webhooks to add or remove Slack/Teams channels. */
-  onOpenSettings: (section: "webhooks") => void;
+  /** Go to Settings ▸ Slack (Slack/Teams channels) or ▸ Email (address book). */
+  onOpenSettings: (section: "slack" | "email") => void;
 }
 
 // Shows the analysis saved for the selected meeting. "End meeting and create notes" runs the
@@ -25,7 +26,10 @@ export function AnalyzePage({ meetingId, rev, onUpdated, onOpenSettings }: Props
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
-  const [slackOpen, setSlackOpen] = useState(false);
+  // Which share panel is open under the buttons (one at a time).
+  const [share, setShare] = useState<"slack" | "email" | null>(null);
+  const slackOpen = share === "slack";
+  const emailOpen = share === "email";
   const [slackSelected, setSlackSelected] = useState<SlackChannel[]>([]);
   const [sending, setSending] = useState(false);
   const [slackStatus, setSlackStatus] = useState<StatusMsg | null>(null);
@@ -136,12 +140,21 @@ export function AnalyzePage({ meetingId, rev, onUpdated, onOpenSettings }: Props
           <>
             {/* With a summary, sharing it is the main action; rewriting it is the rare one. */}
             <button
-              onClick={() => setSlackOpen((o) => !o)}
+              onClick={() => setShare((s) => (s === "slack" ? null : "slack"))}
               aria-expanded={slackOpen}
               aria-controls="summary-slack"
             >
               <Icon name="send" />
               {"Send to Slack"}
+            </button>
+            <button
+              className="secondary"
+              onClick={() => setShare((s) => (s === "email" ? null : "email"))}
+              aria-expanded={emailOpen}
+              aria-controls="summary-email"
+            >
+              <Icon name="mail" />
+              {"Send by Email"}
             </button>
             <button
               className="ghost"
@@ -168,9 +181,14 @@ export function AnalyzePage({ meetingId, rev, onUpdated, onOpenSettings }: Props
           onSend={sendToSlack}
           sending={sending}
           rev={rev}
-          onManage={() => onOpenSettings("webhooks")}
+          onManage={() => onOpenSettings("slack")}
         />
         <Status msg={slackStatus} />
+      </div>
+      <div id="summary-email" className="summary-slack" hidden={!emailOpen || !analyzed}>
+        {meetingId != null && (
+          <EmailPanel meetingId={meetingId} rev={rev} onManage={() => onOpenSettings("email")} />
+        )}
       </div>
       <ProgressBar progress={progress} />
       <Status msg={status} />

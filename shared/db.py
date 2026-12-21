@@ -13,6 +13,8 @@
   auto_speakers     등록 안 된 목소리를 실시간으로 묶은 자동 화자(Speaker 1, 2…)와 평균 지문
   chat_messages     챗봇 세션의 질문·답·근거 회의
   slack_channels    웹에서 등록한 슬랙·Teams 웹훅 (kind로 구분, owner_id = 등록한 사람만 사용)
+  email_recipients  회의 메일 주소록 (owner_id = 저장한 사람만 보고 씀)
+  email_sends       회의 메일 발송 기록 (계정당 시간당 한도 세기용)
 
 계정별 분리: meetings · recurring_meetings · speaker_profiles · chat_messages · slack_channels에는
 owner_id(= users.id) 칸이 있고, 목록·검색·생성 함수는 owner_id를 받아 그 사람 것만 다룹니다.
@@ -162,6 +164,8 @@ def init_db(db_path: Optional[Path] = None) -> None:
         auth_store.init_schema(conn)
         # 보낼 채널 (users 표 다음: 옛 채널의 주인을 관리자로 정하려면 users가 있어야 함)
         _init_channels(conn)
+        # 회의 메일 주소록·발송 기록 (backend/app/email_export.py)
+        _init_email(conn)
         # 회의·정기 회의·저장 화자·채팅의 주인 칸 (역시 users 표 다음)
         _init_owners(conn)
 
@@ -1062,6 +1066,137 @@ def delete_slack_channel(channel_id: int, owner_id: int) -> bool:
     with connect() as conn:
         cur = conn.execute("DELETE FROM slack_channels WHERE id = ? AND owner_id = ?", (channel_id, owner_id))
         return cur.rowcount > 0
+
+
+# ── 회의 메일 주소록 · 발송 기록 (backend/app/email_export.py) ─────────────────────────────
+# 채널과 같이 모든 함수가 owner_id를 받습니다. 남의 주소 id는 "없음"과 똑같이 동작합니다.
+
+
+def _init_email(conn: sqlite3.Connection) -> None:
+    # 예전(계정별 분리 전) 회의 메일 기능이 남긴 email_recipients 표에는 owner_id가 없습니다.
+    # CREATE TABLE IF NOT EXISTS는 그 표를 그대로 두므로, 새 구조로 옮기고 남은 주소는 첫 관리자 것으로 합니다.
+    if "email_recipients" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} and (
+        "owner_id" not in _cols(conn, "email_recipients")
+    ):
+        conn.execute("ALTER TABLE email_recipients RENAME TO email_recipients_old")
+        _create_email_recipients(conn)
+        conn.execute(
+            f"""
+            INSERT OR IGNORE INTO email_recipients (owner_id, name, address, created_at)
+            SELECT {_FIRST_ADMIN}, name, lower(trim(address)), created_at FROM email_recipients_old
+            WHERE {_FIRST_ADMIN} IS NOT NULL
+            """
+        )
+        conn.execute("DROP TABLE email_recipients_old")
+    _create_email_recipients(conn)
+    _create_email_sends(conn)
+
+
+def _create_email_recipients(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS email_recipients (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id INTEGER NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            address TEXT NOT NULL COLLATE NOCASE,
+            created_at TEXT NOT NULL,
+            UNIQUE(owner_id, address)
+        )
+        """
+    )
+
+
+def _create_email_sends(conn: sqlite3.Connection) -> None:
+    # sent_at은 UTC epoch 초(int): "최근 1시간" 비교를 숫자로 하려고.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS email_sends (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id INTEGER NOT NULL,
+            meeting_id INTEGER,
+            recipients INTEGER NOT NULL DEFAULT 0,
+            sent_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_email_sends_owner ON email_sends(owner_id, sent_at)")
+
+
+_RECIPIENT_COLS = "id, name, address, created_at"
+
+
+def list_email_recipients(owner_id: int) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT {_RECIPIENT_COLS} FROM email_recipients WHERE owner_id = ? ORDER BY name COLLATE NOCASE, address",
+            (owner_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+class DuplicateRecipientError(ValueError):
+    """같은 사람의 주소록에 같은 주소가 이미 있을 때 (API는 409)."""
+
+
+def add_email_recipient(owner_id: int, name: str, address: str) -> dict[str, Any]:
+    """주소 형식 검사는 호출하는 쪽(email_export)이 합니다. 주소는 소문자로 저장."""
+    try:
+        with connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO email_recipients (owner_id, name, address, created_at) VALUES (?, ?, ?, ?)",
+                (owner_id, name, address.strip().lower(), now_kst()),
+            )
+            row = conn.execute(
+                f"SELECT {_RECIPIENT_COLS} FROM email_recipients WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateRecipientError(
+            tr(f"{address}는 이미 주소록에 있습니다.", f"{address} is already in your address book.")
+        ) from exc
+    return dict(row)
+
+
+def update_email_recipient(recipient_id: int, owner_id: int, name: str, address: str) -> Optional[dict[str, Any]]:
+    """이름·주소 바꾸기. 남의 것이거나 없으면 None. 다른 항목과 주소가 겹치면 DuplicateRecipientError."""
+    try:
+        with connect() as conn:
+            cur = conn.execute(
+                "UPDATE email_recipients SET name = ?, address = ? WHERE id = ? AND owner_id = ?",
+                (name, address.strip().lower(), recipient_id, owner_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(f"SELECT {_RECIPIENT_COLS} FROM email_recipients WHERE id = ?", (recipient_id,)).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateRecipientError(
+            tr(f"{address}는 이미 주소록에 있습니다.", f"{address} is already in your address book.")
+        ) from exc
+    return dict(row)
+
+
+def delete_email_recipient(recipient_id: int, owner_id: int) -> bool:
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM email_recipients WHERE id = ? AND owner_id = ?", (recipient_id, owner_id))
+        return cur.rowcount > 0
+
+
+def record_email_send(owner_id: int, meeting_id: int, recipients: int, sent_at: int) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO email_sends (owner_id, meeting_id, recipients, sent_at) VALUES (?, ?, ?, ?)",
+            (owner_id, meeting_id, recipients, sent_at),
+        )
+
+
+def email_sends_since(owner_id: int, since: int) -> list[int]:
+    """since(epoch 초) 이후 이 사람이 보낸 메일들의 sent_at(오래된 것부터)."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT sent_at FROM email_sends WHERE owner_id = ? AND sent_at > ? ORDER BY sent_at",
+            (owner_id, since),
+        ).fetchall()
+    return [int(r[0]) for r in rows]
 
 
 # ── 정기 회의 (shared/task_store.py 머리 주석 참고) ─────────────

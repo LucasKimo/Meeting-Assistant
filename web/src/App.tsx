@@ -13,7 +13,7 @@ import {
   SETTINGS_SECTIONS,
   SettingsPage,
   SettingsSidebar,
-  isSettingsSection,
+  settingsSectionFromHash,
   type SettingsSection,
 } from "./pages/SettingsPage";
 import { RecurringPage } from "./pages/RecurringPage";
@@ -61,8 +61,7 @@ export default function App() {
       window.history.replaceState(null, "", "/settings#speakers");
       return "speakers";
     }
-    const h = window.location.hash.slice(1);
-    return isSettingsSection(h) ? h : "webhooks";
+    return settingsSectionFromHash(window.location.hash) ?? "slack";
   });
   const pickSettings = useCallback((s: SettingsSection) => {
     setSettingsSection(s);
@@ -106,7 +105,7 @@ export default function App() {
     transcript: "Upload a recording; speakers are separated and saved as a new meeting.",
     analyze: "Pull the summary, decisions and action items out of the transcript.",
     list: "Every meeting so far, at a glance.",
-    settings: "Webhooks for posting meeting notes, your profile, saved speakers, the theme and the language results are written in.",
+    settings: "Slack channels and email addresses for meeting notes, your profile, saved speakers, the theme and the language results are written in.",
   };
 
   // ── Routing ──────────────────────────────────────────────────

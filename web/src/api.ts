@@ -8,6 +8,8 @@ import type {
   ChatMessage,
   ChatResponse,
   ChatSession,
+  EmailRecipient,
+  EmailRecipientList,
   LiveResult,
   Meeting,
   PartialResult,
@@ -153,6 +155,20 @@ export const api = {
     request<SlackChannel>("/api/v1/slack/channels", json("POST", { name, webhook_url: webhookUrl })),
   deleteSlackChannel: (id: number) =>
     request<{ deleted: boolean; id: number }>(`/api/v1/slack/channels/${id}`, { method: "DELETE" }),
+
+  // ── Meeting email (backend/app/email_export.py) ──
+  sendMeetingEmail: (id: number, recipientIds: number[], addresses: string[]) =>
+    request<{ ok: boolean; title: string; to: string[] }>(
+      `/api/v1/meetings/${id}/email`,
+      json("POST", { recipient_ids: recipientIds, addresses }),
+    ),
+  listEmailRecipients: () => request<EmailRecipientList>("/api/v1/email/recipients"),
+  addEmailRecipient: (name: string, address: string) =>
+    request<EmailRecipient>("/api/v1/email/recipients", json("POST", { name, address })),
+  updateEmailRecipient: (id: number, name: string, address: string) =>
+    request<EmailRecipient>(`/api/v1/email/recipients/${id}`, json("PUT", { name, address })),
+  deleteEmailRecipient: (id: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/v1/email/recipients/${id}`, { method: "DELETE" }),
 
   voices: (id: number) => request<VoiceRegistration>(`/api/v1/meetings/${id}/voices`),
   listSpeakers: () => request<SpeakerProfile[]>("/api/v1/speakers"),

@@ -20,7 +20,7 @@ Microsoft가 종료하는 중이라 쓰지 않습니다.)
 3. 마지막 화면의 주소(https://….logic.azure.com/workflows/… 또는
    https://….environment.api.powerplatform.com/…/workflows/…)를 복사합니다.
    주소 끝의 sig= 값이 비밀번호 역할을 합니다. 채팅이나 깃에 붙이지 않습니다.
-4. 웹 화면 Settings ▸ Webhooks에 이름과 함께 붙여 넣습니다. 슬랙 채널과 같은 목록에
+4. 웹 화면 Settings ▸ Slack에 이름과 함께 붙여 넣습니다. 슬랙 채널과 같은 목록에
    들어가고, 주소 모양으로 종류(kind='teams')가 정해집니다. .env 기본 채널은 없습니다.
 
 보안 규칙 (슬랙과 같음)

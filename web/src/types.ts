@@ -325,6 +325,22 @@ export interface SlackChannelList {
   teams?: boolean;
 }
 
+/** One saved address in Settings ▸ Email (this account only). */
+export interface EmailRecipient {
+  id: number;
+  name: string;
+  address: string;
+  created_at: string;
+}
+
+export interface EmailRecipientList {
+  recipients: EmailRecipient[];
+  /** The server has SMTP settings in .env; false = sending is not possible yet. */
+  configured: boolean;
+  /** The app's sending address (shown, not secret). Empty when not configured. */
+  sender: string;
+}
+
 export interface ChatSource {
   meeting_id: number;
   title: string;

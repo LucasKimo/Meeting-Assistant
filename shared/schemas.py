@@ -94,6 +94,16 @@ class SlackSendRequest(BaseModel):
     channel_id: Optional[int] = None  # None이면 .env의 기본 채널
 
 
+class EmailSendRequest(BaseModel):
+    recipient_ids: list[int] = Field(default_factory=list, max_length=200)  # 주소록(Settings ▸ Email)에서 고른 것
+    addresses: list[str] = Field(default_factory=list, max_length=200)  # 직접 적은 주소
+
+
+class EmailRecipientCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=50)
+    address: str = Field(..., min_length=1, max_length=254)
+
+
 class SlackMessageRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=3000)
     channel_id: Optional[int] = None  # None이면 .env의 기본 채널

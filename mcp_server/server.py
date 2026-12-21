@@ -63,7 +63,7 @@ MCP는 Cursor가 회의를 "읽고 분석"하는 통로입니다.
 슬랙·Teams 전송 도구는 이 MCP 서버에 없습니다.
 웹 화면(web/) → Backend POST /api/v1/meetings/{id}/slack
 → backend/app/slack_export.py 가 Incoming Webhook으로 보냅니다.
-  (.env TEAMS_ENABLED=true일 때만: Settings ▸ Webhooks에 등록한 Teams 채널이면
+  (.env TEAMS_ENABLED=true일 때만: Settings ▸ Slack에 등록한 Teams 채널이면
    backend/app/teams_export.py가 Teams Workflows 웹훅으로 카드를 보냅니다. 기본은 꺼짐.)
 
 Incoming Webhook은 슬랙이 발급하는 비밀 주소입니다.
@@ -113,7 +113,7 @@ mcp = FastMCP(
         "류지 프로젝트 회의 어시스턴트 MCP 서버입니다. "
         "회의 목록 조회, 회의록 검색, 요약/액션아이템 분석, 회의 챗봇 질문을 도구로 제공합니다. "
         "슬랙·Teams 전송은 이 서버의 도구가 아닙니다. "
-        "회의 결과를 채널에 올리려면 웹 화면 Settings ▸ Webhooks에 채널을 등록하고 Send to Slack 버튼을 사용합니다."
+        "회의 결과를 채널에 올리려면 웹 화면 Settings ▸ Slack에 채널을 등록하고 Send to Slack 버튼을 사용합니다."
     ),
 )
 

@@ -25,7 +25,7 @@ text 안의 *단어* 는 슬랙 mrkdwn에서 굵은 글씨가 됩니다.
 
 웹에서 채널 등록 (여러 채널, 사람마다 따로)
 ---------------------------
-Settings ▸ Webhooks에서 이름 + 웹훅 주소를 등록하면 SQLite slack_channels 표에 등록한 사람
+Settings ▸ Slack에서 이름 + 웹훅 주소를 등록하면 SQLite slack_channels 표에 등록한 사람
 (owner_id)과 함께 저장되고, 보낼 때 체크해서 고릅니다. 채널은 등록한 사람만 보고·보내고·지울 수
 있습니다(관리자도 남의 채널은 못 봄). .env의 SLACK_WEBHOOK_URL은 사이트 관리자만 쓰는 "기본 채널"입니다.
 

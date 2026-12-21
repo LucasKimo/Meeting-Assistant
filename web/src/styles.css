@@ -592,6 +592,8 @@ details summary:hover { color: var(--ink); }
 
 /* ── Slack panel (inside the composer's + menu) ─────────────── */
 .slack-panel .row { margin-top: 14px; }
+.slack-panel .email-extra { margin-top: 14px; }
+.slack-panel .channel-picker + .email-extra { margin-top: 16px; }
 .summary-slack { margin-top: 14px; padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--well); }
 .summary-slack[hidden] { display: none; }
 .regen-hint {
@@ -638,8 +640,24 @@ button.password-toggle::after {
 }
 button.password-toggle:hover::after, button.password-toggle:focus-visible::after { opacity: 1; transform: translateY(0); }
 
-/* Header: logged-in user (opens Profile) and log out */
-.user-menu { display: inline-flex; align-items: center; gap: 4px; }
+/* Header: logged-in user. The name opens a menu (Profile · Log out),
+   drawn like the Meetings dropdown (.nav-menu-list) but lined up with the right edge. */
+.user-menu { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+/* Two classes so it also beats the narrow-screen rule that pins the Meetings list to the left. */
+.nav-menu-list.user-menu-list { position: absolute; top: calc(100% + 8px); left: auto; right: 0; min-width: 220px; transform-origin: top right; }
+.user-menu-who { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+.user-menu-who strong { font-size: 0.95rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Menu rows are buttons here (not links): reset the global button look to the row look. */
+.user-menu-list button.nav-menu-item {
+  width: 100%; gap: 10px; justify-content: flex-start; background: transparent; border: 0; box-shadow: none;
+  font: inherit; font-size: 0.95rem; font-weight: 400; color: var(--ink); cursor: pointer;
+}
+.user-menu-list button.nav-menu-item:hover:not(:disabled) { background: var(--hover); border: 0; color: var(--ink); }
+.user-menu-list button.nav-menu-item.user-menu-logout,
+.user-menu-list button.nav-menu-item.user-menu-logout:hover:not(:disabled) { color: var(--danger); }
+.user-menu-list button.nav-menu-item.user-menu-logout:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.header-actions button.user-chip .nav-menu-chevron { color: var(--ink-soft); }
+.header-actions button.user-chip[aria-expanded="true"] .nav-menu-chevron { transform: rotate(-90deg); }
 .header-actions button.user-chip {
   min-height: 40px; padding: 0 12px 0 4px; gap: 8px; border-radius: 999px;
   background: transparent; border: 1px solid var(--line-strong); color: var(--ink); font-weight: 500;
@@ -650,14 +668,6 @@ button.password-toggle:hover::after, button.password-toggle:focus-visible::after
   background: var(--ink); color: var(--paper); font-size: 0.8rem; font-weight: 600;
 }
 .user-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.header-actions button.logout-btn {
-  min-height: 40px; width: 40px; padding: 0; border-radius: 50%;
-  background: transparent; border: 0; color: var(--ink-soft);
-}
-.header-actions button.logout-btn:hover:not(:disabled),
-.header-actions button.logout-btn:focus-visible {
-  background: color-mix(in srgb, var(--danger) 10%, transparent); border: 0; color: var(--danger);
-}
 @media (max-width: 820px) { .user-name { display: none; } .header-actions button.user-chip { padding: 0 4px; } }
 /* A button that reads like an inline link (jumps to another page or part of Settings). */
 button.link-btn {
@@ -668,12 +678,19 @@ button.link-btn:hover:not(:disabled) { background: none; border: 0; color: var(-
 .speaker-picker-legend { display: flex; align-items: baseline; gap: 12px; width: 100%; }
 .speaker-picker-legend .link-btn { margin-left: auto; font-size: 0.85rem; color: var(--ink-soft); }
 .settings-subhead { margin: 0 0 4px; font-family: var(--font-sans); font-size: 1rem; font-weight: 600; }
+.settings-subhead-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+.settings-subhead-row .settings-subhead { margin: 0; }
 .settings-form { margin-top: 24px; max-width: 520px; }
+/* Slack · Email: the add form opens above the list, so keep a gap before the list starts. */
+.settings-subhead-row ~ .settings-form { margin-top: 16px; margin-bottom: 20px; }
 .settings-form h4 { margin: 0; font-size: 0.95rem; font-weight: 600; }
 .channel-actions { margin-left: auto; display: inline-flex; gap: 8px; }
 .channel-list { list-style: none; padding: 0; margin: 14px 0; border-top: 1px solid var(--line); }
 .channel-list li { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .channel-list button { min-height: 36px; padding: 0 12px; font-size: 0.85rem; }
+/* Settings ▸ Email: a row being edited in place (name · email · Save/Cancel). */
+.channel-list li.recipient-edit input { flex: 1 1 180px; min-width: 0; min-height: 36px; }
+.channel-list li.recipient-edit input[type="email"] { flex-basis: 240px; }
 .badge.channel-kind { padding: 1px 8px; font-size: 0.66rem; }
 .webhook-help p { margin: 0 0 4px; }
 /* Secret typed into a plain text field, drawn as dots (keeps browsers from offering saved logins). */

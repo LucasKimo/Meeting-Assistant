@@ -1,4 +1,4 @@
-"""메일 보내기 (SMTP). 지금은 회원가입 인증 코드에만 씁니다.
+"""메일 보내기 (SMTP). 회원가입 인증 코드(auth.py)와 회의 메일(email_export.py)이 함께 씁니다.
 
 설정 (.env, 비밀번호처럼 다룰 것) — shared/config.py
     SMTP_HOST=smtp.gmail.com
@@ -49,17 +49,33 @@ def valid_address(address: str) -> bool:
     return len(cleaned) <= 254 and bool(_ADDRESS_RE.fullmatch(cleaned))
 
 
-def send_mail(to: str, subject: str, text: str, html: str | None = None) -> None:
-    """메일 한 통. 실패하면 RuntimeError(문구에 비밀값 없음)."""
+def sender_address() -> str:
+    """보내는 주소(화면 표시용). 설정이 없으면 빈 값. 비밀번호·로그인 아이디는 넣지 않습니다."""
+    return parseaddr(_sender())[1] if is_configured() else ""
+
+
+def send_mail(
+    to: str | list[str],
+    subject: str,
+    text: str,
+    html: str | None = None,
+    reply_to: str | None = None,
+) -> None:
+    """메일 한 통. 받는 사람이 여럿이면 모두 To에 넣습니다. 실패하면 RuntimeError(문구에 비밀값 없음)."""
     if not is_configured():
         raise RuntimeError(tr("메일 서버가 설정되어 있지 않습니다.", "No mail server is configured."))
-    if not valid_address(to):
+    recipients = [to] if isinstance(to, str) else list(to)
+    if not recipients or not all(valid_address(a) for a in recipients):
+        raise ValueError(tr("이메일 주소 형식이 아닙니다.", "Not an email address."))
+    if reply_to is not None and not valid_address(reply_to):
         raise ValueError(tr("이메일 주소 형식이 아닙니다.", "Not an email address."))
     msg = EmailMessage()
     sender = _sender()
     name, addr = parseaddr(sender)
     msg["From"] = formataddr((name, addr)) if addr else sender
-    msg["To"] = to.strip()
+    msg["To"] = ", ".join(a.strip() for a in recipients)
+    if reply_to:
+        msg["Reply-To"] = reply_to.strip()
     msg["Subject"] = subject.replace("\r", " ").replace("\n", " ")
     msg.set_content(text)
     if html:

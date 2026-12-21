@@ -152,6 +152,10 @@ SMTP_SECURITY = (os.getenv("SMTP_SECURITY", "starttls").strip().lower() or "star
 SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM = os.getenv("SMTP_FROM", "").strip()  # 비우면 "Meetcap <SMTP_USER>"
+# 회의 메일(backend/app/email_export.py): 한 통에 받는 사람 수 한도, 계정당 시간당 보낼 수 있는 통 수.
+# 앱 공용 메일 계정으로 아무 주소에나 보낼 수 있으므로 스팸 창구가 되지 않게 막습니다.
+EMAIL_MAX_RECIPIENTS = _int("EMAIL_MAX_RECIPIENTS", 20)
+EMAIL_SENDS_PER_HOUR = _int("EMAIL_SENDS_PER_HOUR", 20)
 
 # ── 실시간 회의: 목소리 지문 + Whisper ─────────────────────────
 # 파일 업로드용 pyannote/Qwen3와 별도입니다.

@@ -36,7 +36,7 @@ OPENAI_API_KEY=sk-xxx    # LLM_PROVIDER=openai일 때 필요
 # OLLAMA_MODEL=gemma4:12b  # LLM_PROVIDER=ollama일 때만. `ollama list`에 있는 이름
 # OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
 # LLM_TIMEOUT_SEC=300    # LLM 응답 대기 시간
-# SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...  # 기본 채널(선택). 웹 Settings ▸ Webhooks에서 여러 채널 등록 가능
+# SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...  # 기본 채널(선택). 웹 Settings ▸ Slack에서 여러 채널 등록 가능
 # SLACK_WEB_CHANNELS=false  # 웹에서 채널 등록·삭제 끄기
 # TEAMS_ENABLED=true        # Teams Workflows 웹훅 채널 켜기(기본 꺼짐, 회사 Microsoft 365 계정 필요)
 ASR_WARMUP=true          # 기동 시 모델 로드(선택)
@@ -51,12 +51,15 @@ ADMIN_PASSWORD=8자_이상_비밀번호
 # AUTH_REQUIRED=false    # 로컬 개발 전용: 로그인 끄기
 # SIGNUP_ENABLED=false  # 로그인 화면의 회원가입 끄기(기본 켜짐)
 # SIGNUP_CODE=팀_코드    # 넣으면 이 코드를 아는 사람만 가입. 데모를 밖에 열 때 권장
-# 가입 인증 메일(6자리 코드). 비우면 코드는 백엔드 창에만 출력됨(개발용)
+# 메일(가입 인증 6자리 코드 + Summary의 Send by Email 회의 메일 공용).
+# 비우면 가입 코드는 백엔드 창에만 출력되고, 회의 메일은 보낼 수 없음(개발용)
 # SMTP_HOST=smtp.gmail.com
 # SMTP_PORT=587
 # SMTP_USER=meetcap.noreply@gmail.com     # 보내기용 Gmail
 # SMTP_PASSWORD=abcdefghijklmnop          # 그 계정의 앱 비밀번호 16자리(공백 없이)
 # SMTP_FROM=Meetcap <meetcap.noreply@gmail.com>   # 선택
+# EMAIL_MAX_RECIPIENTS=20   # 회의 메일 한 통에 받는 사람 수 한도
+# EMAIL_SENDS_PER_HOUR=20   # 계정당 시간당 회의 메일 수 한도(스팸 창구 방지)
 ```
 
 > **가입 인증 메일 설정 (Gmail, 운영자가 한 번만)**  
@@ -67,8 +70,12 @@ ADMIN_PASSWORD=8자_이상_비밀번호
 > 4. 위 `SMTP_*`를 `.env`에 넣고 백엔드를 다시 켭니다. 무료 Gmail은 하루 약 500통까지 보낼 수 있습니다.
 >
 > 코드는 10분 동안 유효하고, 5번 틀리면 가입을 처음부터 다시 해야 합니다. 재발송은 60초 간격입니다.
+>
+> **회의 메일 (Summary ▸ Send by Email)**: 같은 `SMTP_*` 설정을 씁니다. Settings ▸ Email에 주소록(계정마다 따로)을
+> 저장해 두고, Summary에서 체크하거나 주소를 직접 적어 요약·결정·할 일을 메일 한 통으로 보냅니다(받는 사람 모두 To).
+> 보내는 주소는 위 SMTP 계정, 답장(Reply-To)은 보낸 사람 계정의 이메일로 갑니다. 코드는 `backend/app/email_export.py`.
 
-> 화면을 열면 로그인부터 합니다. 첫 계정(관리자)은 위 `ADMIN_*`로 만들어지고, 다른 사람은 로그인 화면의 **Create one**으로 가입합니다. 아직 workspace가 없어 가입한 사람은 모든 회의를 봅니다(자세한 계획: `docs/06-workspaces-plan.md`).
+> 화면을 열면 로그인부터 합니다. 첫 계정(관리자)은 위 `ADMIN_*`로 만들어지고, 다른 사람은 로그인 화면의 **Create one**으로 가입합니다. 데이터는 계정별이라 각자 자기 회의만 봅니다. 팀이 함께 보는 workspace는 아직 없습니다(계획: `docs/06-workspaces-plan.md`).
 
 > Windows에서는 vLLM/Qwen3 ASR 지원이 제한적일 수 있습니다.  
 > GPU가 없으면 웹 화면에서 **수동 회의록** 또는 **텍스트 힌트**로 LangGraph/MCP 실습이 가능합니다.

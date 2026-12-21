@@ -17,18 +17,20 @@ import {
 import { channelKind, rememberChannel } from "../slackChannels";
 import { useAuth } from "../auth";
 import { SpeakersPage } from "./SpeakersPage";
-import type { SlackChannel, SpeakerProfile } from "../types";
+import type { EmailRecipient, SlackChannel, SpeakerProfile } from "../types";
 
 // Settings, one part at a time, picked from the left menu:
-//   Webhooks: the channels meeting summaries and messages are posted to (Slack incoming
+//   Slack:    the channels meeting summaries and messages are posted to (Slack incoming
 //             webhooks and Teams Workflows webhooks, one list; the server tells them apart by URL).
 //             The backend never returns webhook URLs; only their masked tail is shown.
+//   Email:    your address book for "Send by Email" on the summary (server DB, this account only).
 //   Profile:  your name and which saved speaker is you (this browser only).
 //   Speakers: people saved once with their voice, to pick in any new meeting (server DB).
 //   Theme:    system / light / dark (this browser only).
 //   Language: the language summaries, chatbot answers and Slack/Teams messages are written in.
 
-const SLACK_WEBHOOK_RE = /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/;
+const SLACK_WEBHOOK_RE =
+  /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/;
 // Rough first check only; the server checks Teams URLs fully (host, path, sig) before saving.
 const TEAMS_WEBHOOK_RE =
   /^https:\/\/[A-Za-z0-9.-]+\.(logic\.azure\.com|environment\.api\.powerplatform\.com)(:443)?\/(powerautomate\/automations\/direct\/)?workflows\/[A-Za-z0-9-]+\/triggers\/manual\/paths\/invoke\/?\?\S*sig=\S+$/;
@@ -36,10 +38,16 @@ const TEAMS_WEBHOOK_RE =
 // label and desc head the page (big title and the line under it) while that part is open.
 export const SETTINGS_SECTIONS = [
   {
-    id: "webhooks",
-    label: "Webhooks",
+    id: "slack",
+    label: "Slack",
     icon: "send",
     desc: "Where meeting summaries (/slack) and messages (/message) are posted. Pick which ones to send to from + in the chat or Send to Slack on the summary.",
+  },
+  {
+    id: "email",
+    label: "Email",
+    icon: "mail",
+    desc: "Your address book for sending meeting summaries by email (Send by Email on the summary). Only you can see it.",
   },
   {
     id: "profile",
@@ -65,11 +73,23 @@ export const SETTINGS_SECTIONS = [
     icon: "globe",
     desc: "The language new summaries, chatbot answers, Slack messages and server messages are written in. Summaries already made keep their language until you regenerate them. The menus stay in English.",
   },
-] as const satisfies readonly { id: string; label: string; icon: IconName; desc: string }[];
+] as const satisfies readonly {
+  id: string;
+  label: string;
+  icon: IconName;
+  desc: string;
+}[];
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
 
 export function isSettingsSection(v: string): v is SettingsSection {
   return SETTINGS_SECTIONS.some((s) => s.id === v);
+}
+
+/** Section from a URL hash. The Slack part used to be "Webhooks": old #webhooks links still open it. */
+export function settingsSectionFromHash(hash: string): SettingsSection | null {
+  const h = hash.replace(/^#/, "");
+  if (h === "webhooks") return "slack";
+  return isSettingsSection(h) ? h : null;
 }
 
 /** Left menu of the Settings page (same look as the meeting sidebar). */
@@ -88,7 +108,10 @@ export function SettingsSidebar({
         </div>
         <ul className="chat-list">
           {SETTINGS_SECTIONS.map((s) => (
-            <li key={s.id} className={`chat-item ${section === s.id ? "active" : ""}`}>
+            <li
+              key={s.id}
+              className={`chat-item ${section === s.id ? "active" : ""}`}
+            >
               <button
                 type="button"
                 className="chat-item-open settings-nav-item"
@@ -118,11 +141,17 @@ interface Props {
 export function SettingsPage({ section, rev, onUpdated, onSelect }: Props) {
   return (
     <>
-      <div hidden={section !== "webhooks"}>
+      <div hidden={section !== "slack"}>
         <MessageChannels onUpdated={onUpdated} />
       </div>
+      <div hidden={section !== "email"}>
+        <EmailSettings onUpdated={onUpdated} />
+      </div>
       <div hidden={section !== "profile"}>
-        <ProfileSettings rev={rev} onOpenSpeakers={() => onSelect("speakers")} />
+        <ProfileSettings
+          rev={rev}
+          onOpenSpeakers={() => onSelect("speakers")}
+        />
       </div>
       <div hidden={section !== "speakers"}>
         <SpeakersPage rev={rev} onUpdated={onUpdated} />
@@ -139,10 +168,18 @@ export function SettingsPage({ section, rev, onUpdated, onSelect }: Props) {
 
 /* ---------- Profile ---------- */
 
-function ProfileSettings({ rev, onOpenSpeakers }: { rev: number; onOpenSpeakers: () => void }) {
+function ProfileSettings({
+  rev,
+  onOpenSpeakers,
+}: {
+  rev: number;
+  onOpenSpeakers: () => void;
+}) {
   const { user, setUser } = useAuth();
   const [name, setName] = useState(user.display_name);
-  const [speakerId, setSpeakerId] = useState<number | null>(() => getProfile().speakerId);
+  const [speakerId, setSpeakerId] = useState<number | null>(
+    () => getProfile().speakerId,
+  );
   const [speakers, setSpeakers] = useState<SpeakerProfile[] | null>(null);
   const [status, setStatus] = useState<StatusMsg | null>(null);
   const [saving, setSaving] = useState(false);
@@ -160,7 +197,8 @@ function ProfileSettings({ rev, onOpenSpeakers }: { rev: number; onOpenSpeakers:
     if (!clean) return setStatus(fail("Enter your name."));
     setSaving(true);
     try {
-      if (clean !== user.display_name) setUser((await api.updateMe(clean)).user);
+      if (clean !== user.display_name)
+        setUser((await api.updateMe(clean)).user);
       setProfile({ ...getProfile(), speakerId });
       setName(clean);
       setStatus(ok("Saved your profile."));
@@ -171,7 +209,10 @@ function ProfileSettings({ rev, onOpenSpeakers }: { rev: number; onOpenSpeakers:
     }
   }
 
-  const missing = speakerId != null && speakers != null && !speakers.some((s) => s.id === speakerId);
+  const missing =
+    speakerId != null &&
+    speakers != null &&
+    !speakers.some((s) => s.id === speakerId);
 
   return (
     <>
@@ -192,7 +233,9 @@ function ProfileSettings({ rev, onOpenSpeakers }: { rev: number; onOpenSpeakers:
             {"Your saved voice"}
             <select
               value={speakerId == null ? "" : String(speakerId)}
-              onChange={(e) => setSpeakerId(e.target.value ? Number(e.target.value) : null)}
+              onChange={(e) =>
+                setSpeakerId(e.target.value ? Number(e.target.value) : null)
+              }
             >
               <option value="">{"None"}</option>
               {(speakers ?? []).map((s) => (
@@ -200,13 +243,19 @@ function ProfileSettings({ rev, onOpenSpeakers }: { rev: number; onOpenSpeakers:
                   {`${s.name} (${s.speaker_key})`}
                 </option>
               ))}
-              {missing && <option value={String(speakerId)}>{"(deleted speaker)"}</option>}
+              {missing && (
+                <option value={String(speakerId)}>{"(deleted speaker)"}</option>
+              )}
             </select>
           </label>
           {speakers?.length === 0 && (
             <p className="muted small">
               {"No saved speakers yet. "}
-              <button type="button" className="link-btn" onClick={onOpenSpeakers}>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={onOpenSpeakers}
+              >
                 {"Save your voice in Speakers"}
               </button>
               {", then pick it here."}
@@ -234,7 +283,8 @@ function PasswordSettings() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (next.length < 8) return setStatus(fail("Use at least 8 characters for the new password."));
+    if (next.length < 8)
+      return setStatus(fail("Use at least 8 characters for the new password."));
     if (next !== again) return setStatus(fail("Passwords do not match"));
     setBusy(true);
     try {
@@ -257,15 +307,27 @@ function PasswordSettings() {
           {"Current password"}
           {/* "new-password", not "current-password": browsers ignore "off" on password fields and would
               otherwise fill in the saved login password here. The user must type it themselves. */}
-          <ClearablePassword value={current} onChange={setCurrent} autoComplete="new-password" />
+          <ClearablePassword
+            value={current}
+            onChange={setCurrent}
+            autoComplete="new-password"
+          />
         </label>
         <label>
           {"Create new password (8+ characters)"}
-          <ClearablePassword value={next} onChange={setNext} autoComplete="new-password" />
+          <ClearablePassword
+            value={next}
+            onChange={setNext}
+            autoComplete="new-password"
+          />
         </label>
         <label>
           {"Confirm new password"}
-          <ClearablePassword value={again} onChange={setAgain} autoComplete="new-password" />
+          <ClearablePassword
+            value={again}
+            onChange={setAgain}
+            autoComplete="new-password"
+          />
         </label>
         <div>
           <button type="submit" disabled={busy || !current || !next}>
@@ -292,10 +354,23 @@ function ChoiceCards<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div className="source-cards settings-choices" role="radiogroup" aria-label={name}>
+    <div
+      className="source-cards settings-choices"
+      role="radiogroup"
+      aria-label={name}
+    >
       {options.map((opt) => (
-        <label key={opt.id} className={`source-card ${value === opt.id ? "selected" : ""}`}>
-          <input type="radio" name={name} value={opt.id} checked={value === opt.id} onChange={() => onChange(opt.id)} />
+        <label
+          key={opt.id}
+          className={`source-card ${value === opt.id ? "selected" : ""}`}
+        >
+          <input
+            type="radio"
+            name={name}
+            value={opt.id}
+            checked={value === opt.id}
+            onChange={() => onChange(opt.id)}
+          />
           <span className="source-icon" aria-hidden="true">
             <Icon name={opt.icon} />
           </span>
@@ -319,7 +394,12 @@ function ThemeSettings() {
           setTheme(t);
         }}
         options={[
-          { id: "system", title: "System", desc: "Follow your computer's light or dark setting.", icon: "monitor" },
+          {
+            id: "system",
+            title: "System",
+            desc: "Follow your computer's light or dark setting.",
+            icon: "monitor",
+          },
           { id: "light", title: "Light", desc: "Always light.", icon: "sun" },
           { id: "dark", title: "Dark", desc: "Always dark.", icon: "moon" },
         ]}
@@ -339,11 +419,27 @@ function LanguageSettings() {
         onChange={(l) => {
           setLangState(l);
           setLang(l);
-          setStatus(ok(l === "ko" ? "Results will be written in Korean." : "Results will be written in English."));
+          setStatus(
+            ok(
+              l === "ko"
+                ? "Results will be written in Korean."
+                : "Results will be written in English.",
+            ),
+          );
         }}
         options={[
-          { id: "en", title: "English", desc: "Summaries and answers in English.", icon: "globe" },
-          { id: "ko", title: "한국어", desc: "요약과 답변을 한국어로 씁니다.", icon: "globe" },
+          {
+            id: "en",
+            title: "English",
+            desc: "Summaries and answers in English.",
+            icon: "globe",
+          },
+          {
+            id: "ko",
+            title: "한국어",
+            desc: "요약과 답변을 한국어로 씁니다.",
+            icon: "globe",
+          },
         ]}
       />
       <Status msg={status} />
@@ -351,7 +447,313 @@ function LanguageSettings() {
   );
 }
 
-/* ---------- Webhooks ---------- */
+/* ---------- Email address book ---------- */
+
+const EMAIL_RE = /^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/;
+
+function EmailSettings({ onUpdated }: { onUpdated: () => void }) {
+  const [recipients, setRecipients] = useState<EmailRecipient[]>([]);
+  const [configured, setConfigured] = useState(true);
+  const [sender, setSender] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
+  // After a submit with blanks: each field still empty gets a red border (gone once filled).
+  const [flagEmpty, setFlagEmpty] = useState(false);
+  const [confirmId, setConfirmId] = useState<number | null>(null);
+  const [status, setStatus] = useState<StatusMsg | null>(null);
+  const [saving, setSaving] = useState(false);
+  // Editing one row in place: its id and the draft values (one row at a time).
+  const [editId, setEditId] = useState<number | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editAddress, setEditAddress] = useState("");
+  const [editFlagEmpty, setEditFlagEmpty] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  // The "Add Address" form shows only after "+ Add address" is pressed.
+  const [adding, setAdding] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api.listEmailRecipients();
+      setRecipients(res.recipients);
+      setConfigured(res.configured);
+      setSender(res.sender);
+    } catch (err) {
+      setStatus(fail(`Could not load your address book: ${errorMessage(err)}`));
+    } finally {
+      setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const red = (empty: boolean) => (flagEmpty && empty ? true : undefined);
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanName = name.trim().replace(/\s+/g, " ");
+    const cleanAddress = address.trim();
+    if (!cleanName || !cleanAddress) {
+      setFlagEmpty(true);
+      return setStatus(fail("Please fill out these fields"));
+    }
+    setFlagEmpty(false);
+    if (!EMAIL_RE.test(cleanAddress))
+      return setStatus(
+        fail("Enter a valid email address (e.g. name@example.com)."),
+      );
+    setSaving(true);
+    try {
+      const created = await api.addEmailRecipient(cleanName, cleanAddress);
+      setName("");
+      setAddress("");
+      setAdding(false);
+      await load();
+      onUpdated();
+      setStatus(ok(`Added ${created.name} (${created.address}).`));
+    } catch (err) {
+      setStatus(fail(`Could not add the address: ${errorMessage(err)}`));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function startEdit(r: EmailRecipient) {
+    setConfirmId(null);
+    setEditId(r.id);
+    setEditName(r.name);
+    setEditAddress(r.address);
+    setEditFlagEmpty(false);
+  }
+
+  function cancelEdit() {
+    setEditId(null);
+    setEditFlagEmpty(false);
+  }
+
+  async function saveEdit(r: EmailRecipient) {
+    const cleanName = editName.trim().replace(/\s+/g, " ");
+    const cleanAddress = editAddress.trim();
+    if (!cleanName || !cleanAddress) {
+      setEditFlagEmpty(true);
+      return setStatus(fail("Please fill out these fields"));
+    }
+    setEditFlagEmpty(false);
+    if (!EMAIL_RE.test(cleanAddress))
+      return setStatus(
+        fail("Enter a valid email address (e.g. name@example.com)."),
+      );
+    // Nothing changed: just close the row.
+    if (cleanName === r.name && cleanAddress.toLowerCase() === r.address)
+      return cancelEdit();
+    setEditSaving(true);
+    try {
+      const updated = await api.updateEmailRecipient(
+        r.id,
+        cleanName,
+        cleanAddress,
+      );
+      setEditId(null);
+      await load();
+      onUpdated();
+      setStatus(ok(`Saved ${updated.name} (${updated.address}).`));
+    } catch (err) {
+      setStatus(fail(`Could not save the address: ${errorMessage(err)}`));
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  async function remove(r: EmailRecipient) {
+    setConfirmId(null);
+    try {
+      await api.deleteEmailRecipient(r.id);
+      await load();
+      onUpdated();
+      setStatus(ok(`Removed ${r.name || r.address}.`));
+    } catch (err) {
+      setStatus(fail(`Could not remove the address: ${errorMessage(err)}`));
+    }
+  }
+
+  return (
+    <Section>
+      <div className="settings-subhead-row">
+        <h3 className="settings-subhead">{"Address Book"}</h3>
+        {!adding && (
+          <button
+            className="secondary"
+            onClick={() => {
+              cancelEdit();
+              setFlagEmpty(false);
+              setStatus(null);
+              setAdding(true);
+            }}
+          >
+            <Icon name="plus" /> {"Add address"}
+          </button>
+        )}
+      </div>
+      <p className="muted small">
+        {loaded && !configured
+          ? "Sending email is not set up on this server yet (SMTP settings in .env). You can still save addresses."
+          : sender
+            ? `Emails are sent from ${sender}; replies go to your account's email.`
+            : "Your address book is private: only you can see or use it."}
+      </p>
+      {/* The form opens above the list, so a long list never pushes it out of sight. */}
+      {adding && (
+        /* noValidate: our own messages in the Status box instead of the browser's email popup. */
+        <form className="stack settings-form" onSubmit={add} noValidate>
+          <h4>{"Add Address"}</h4>
+          <label>
+            {"Name"}
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={"e.g. Sam Lee"}
+              maxLength={50}
+              autoComplete="off"
+              autoFocus
+              aria-invalid={red(!name.trim())}
+            />
+          </label>
+          <label>
+            {"Email"}
+            <input
+              type="email"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder={"name@example.com"}
+              maxLength={254}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              aria-invalid={red(!address.trim())}
+            />
+          </label>
+          <div className="row">
+            <button type="submit" disabled={saving}>
+              {"Add address"}
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={saving}
+              onClick={() => {
+                // Closing clears the draft and its red borders.
+                setAdding(false);
+                setName("");
+                setAddress("");
+                setFlagEmpty(false);
+                setStatus(null);
+              }}
+            >
+              {"Cancel"}
+            </button>
+          </div>
+        </form>
+      )}
+      <Status msg={status} />
+      {loaded && recipients.length === 0 && (
+        <p className="muted">
+          {"No address yet. Press “Add address” above to save one."}
+        </p>
+      )}
+      {recipients.length > 0 && (
+        <ul className="channel-list">
+          {recipients.map((r) =>
+            editId === r.id ? (
+              // Edit in place: Enter saves, Escape cancels.
+              <li key={r.id} className="recipient-edit">
+                <input
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveEdit(r);
+                    if (e.key === "Escape") cancelEdit();
+                  }}
+                  aria-label={"Name"}
+                  placeholder={"Name"}
+                  maxLength={50}
+                  autoComplete="off"
+                  autoFocus
+                  aria-invalid={
+                    editFlagEmpty && !editName.trim() ? true : undefined
+                  }
+                />
+                <input
+                  type="email"
+                  value={editAddress}
+                  onChange={(e) => setEditAddress(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveEdit(r);
+                    if (e.key === "Escape") cancelEdit();
+                  }}
+                  aria-label={"Email"}
+                  placeholder={"name@example.com"}
+                  maxLength={254}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-invalid={
+                    editFlagEmpty && !editAddress.trim() ? true : undefined
+                  }
+                />
+                <span className="channel-actions">
+                  <button onClick={() => saveEdit(r)} disabled={editSaving}>
+                    {"Save"}
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={cancelEdit}
+                    disabled={editSaving}
+                  >
+                    {"Cancel"}
+                  </button>
+                </span>
+              </li>
+            ) : (
+              <li key={r.id}>
+                <strong>{r.name}</strong>
+                <span className="muted">{r.address}</span>
+                {confirmId === r.id ? (
+                  <span className="channel-actions">
+                    <button className="danger" onClick={() => remove(r)}>
+                      {"Yes, remove"}
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() => setConfirmId(null)}
+                    >
+                      {"Cancel"}
+                    </button>
+                  </span>
+                ) : (
+                  <span className="channel-actions">
+                    <button className="secondary" onClick={() => startEdit(r)}>
+                      {"Edit"}
+                    </button>
+                    <button
+                      className="danger-outline"
+                      onClick={() => setConfirmId(r.id)}
+                    >
+                      {"Remove"}
+                    </button>
+                  </span>
+                )}
+              </li>
+            ),
+          )}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+/* ---------- Slack ---------- */
 
 function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
   const [channels, setChannels] = useState<SlackChannel[]>([]);
@@ -364,6 +766,8 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [status, setStatus] = useState<StatusMsg | null>(null);
   const [saving, setSaving] = useState(false);
+  // The "Add Slack Channel" form shows only after "+ Add Slack channel" is pressed (like Settings ▸ Email).
+  const [adding, setAdding] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -387,7 +791,10 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
     const cleanName = name.trim().replace(/^#/, "").trim();
     const cleanUrl = url.trim();
     if (!cleanName) return setStatus(fail("Enter a channel name."));
-    if (!SLACK_WEBHOOK_RE.test(cleanUrl) && !(teams && TEAMS_WEBHOOK_RE.test(cleanUrl))) {
+    if (
+      !SLACK_WEBHOOK_RE.test(cleanUrl) &&
+      !(teams && TEAMS_WEBHOOK_RE.test(cleanUrl))
+    ) {
       return setStatus(
         fail(
           teams
@@ -402,10 +809,15 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
       rememberChannel(created);
       setName("");
       setUrl("");
+      setAdding(false);
       await load();
       onUpdated();
       const kind = teams ? ` (${channelKind(created)})` : "";
-      setStatus(ok(`Added #${created.name}${kind}. It is checked for sending in the chat.`));
+      setStatus(
+        ok(
+          `Added #${created.name}${kind}. It is checked for sending in the chat.`,
+        ),
+      );
     } catch (err) {
       setStatus(fail(`Could not add the channel: ${errorMessage(err)}`));
     } finally {
@@ -428,48 +840,26 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
 
   return (
     <Section>
-      <h3 className="settings-subhead">{teams ? "Channels" : "Slack"}</h3>
-      <p className="muted small">{"Your channels are private: only you can see, use or remove them."}</p>
-      {loaded && channels.length === 0 && (
-        <p className="muted">
-          {editable
-            ? teams
-              ? "No channel yet. Add a Slack or Teams webhook below."
-              : "No channel yet. Add a Slack incoming webhook below."
-            : "No channel yet. An admin needs to set SLACK_WEBHOOK_URL in .env."}
-        </p>
-      )}
-      {channels.length > 0 && (
-        <ul className="channel-list">
-          {channels.map((c) => (
-            <li key={c.id ?? "default"}>
-              <strong>{c.default ? c.name : `#${c.name}`}</strong>
-              {teams && <span className="badge channel-kind">{channelKind(c)}</span>}
-              <code className="muted">{c.masked}</code>
-              {c.default ? (
-                <span className="muted small">{"From .env (SLACK_WEBHOOK_URL) — change it there"}</span>
-              ) : !editable ? null : confirmId === c.id ? (
-                <span className="channel-actions">
-                  <button className="danger" onClick={() => remove(c)}>
-                    {"Yes, remove"}
-                  </button>
-                  <button className="secondary" onClick={() => setConfirmId(null)}>
-                    {"Cancel"}
-                  </button>
-                </span>
-              ) : (
-                <span className="channel-actions">
-                  <button className="danger-outline" onClick={() => setConfirmId(c.id)}>
-                    {"Remove"}
-                  </button>
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {editable ? (
+      <div className="settings-subhead-row">
+        <h3 className="settings-subhead">{"Channels"}</h3>
+        {editable && !adding && (
+          <button
+            className="secondary"
+            onClick={() => {
+              setStatus(null);
+              setConfirmId(null);
+              setAdding(true);
+            }}
+          >
+            <Icon name="plus" /> {teams ? "Add channel" : "Add Slack channel"}
+          </button>
+        )}
+      </div>
+      <p className="muted small">
+        {"Your channels are private: only you can see, use or remove them."}
+      </p>
+      {/* The form opens above the list, so a long list never pushes it out of sight. */}
+      {editable && adding && (
         <form className="stack settings-form" onSubmit={add}>
           <h4>{teams ? "Add Channel" : "Add Slack Channel"}</h4>
           <label>
@@ -480,6 +870,7 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
               placeholder={"e.g. team-dev"}
               maxLength={50}
               autoComplete="off"
+              autoFocus
               data-1p-ignore
               data-lpignore="true"
             />
@@ -493,7 +884,11 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
               className="masked-input"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder={teams ? "Slack or Teams webhook URL" : "https://hooks.slack.com/services/..."}
+              placeholder={
+                teams
+                  ? "Slack or Teams webhook URL"
+                  : "https://hooks.slack.com/services/..."
+              }
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
@@ -501,31 +896,103 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
               data-lpignore="true"
             />
           </label>
-          <div>
+          <div className="row">
             <button type="submit" disabled={saving}>
               {"Add channel"}
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={saving}
+              onClick={() => {
+                // Closing clears the draft (the URL is a secret) and any message.
+                setAdding(false);
+                setName("");
+                setUrl("");
+                setStatus(null);
+              }}
+            >
+              {"Cancel"}
             </button>
           </div>
           <div className="muted small webhook-help">
             <p>
-              {"Slack: api.slack.com/apps → pick an app (or Create New App) → turn on Incoming Webhooks → Add New Webhook to Workspace → choose a channel."}
+              {
+                "Slack: api.slack.com/apps → pick an app (or Create New App) → turn on Incoming Webhooks → Add New Webhook to Workspace → choose a channel."
+              }
             </p>
             {teams && (
               <p>
-                {"Teams: in the channel, ⋯ → Workflows → “Post to a channel when a webhook request is received” → finish the steps → copy the URL."}
+                {
+                  "Teams: in the channel, ⋯ → Workflows → “Post to a channel when a webhook request is received” → finish the steps → copy the URL."
+                }
               </p>
             )}
-            <p>{"Treat the URL like a password; after saving, only its last 4 characters are shown."}</p>
+            <p>
+              {
+                "Treat the URL like a password; after saving, only its last 4 characters are shown."
+              }
+            </p>
           </div>
         </form>
-      ) : (
-        loaded && (
-          <p className="muted small">
-            {"Adding and removing channels from the web is turned off on this server (SLACK_WEB_CHANNELS=false)."}
-          </p>
-        )
       )}
       <Status msg={status} />
+      {loaded && channels.length === 0 && (
+        <p className="muted">
+          {editable
+            ? teams
+              ? "No channel yet. Press “Add channel” above to add a Slack or Teams webhook."
+              : "No channel yet. Press “Add Slack channel” above to add one."
+            : "No channel yet. An admin needs to set SLACK_WEBHOOK_URL in .env."}
+        </p>
+      )}
+      {channels.length > 0 && (
+        <ul className="channel-list">
+          {channels.map((c) => (
+            <li key={c.id ?? "default"}>
+              <strong>{c.default ? c.name : `#${c.name}`}</strong>
+              {teams && (
+                <span className="badge channel-kind">{channelKind(c)}</span>
+              )}
+              <code className="muted">{c.masked}</code>
+              {c.default ? (
+                <span className="muted small">
+                  {"From .env (SLACK_WEBHOOK_URL) — change it there"}
+                </span>
+              ) : !editable ? null : confirmId === c.id ? (
+                <span className="channel-actions">
+                  <button className="danger" onClick={() => remove(c)}>
+                    {"Yes, remove"}
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() => setConfirmId(null)}
+                  >
+                    {"Cancel"}
+                  </button>
+                </span>
+              ) : (
+                <span className="channel-actions">
+                  <button
+                    className="danger-outline"
+                    onClick={() => setConfirmId(c.id)}
+                  >
+                    {"Remove"}
+                  </button>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {loaded && !editable && (
+        <p className="muted small">
+          {
+            "Adding and removing channels from the web is turned off on this server (SLACK_WEB_CHANNELS=false)."
+          }
+        </p>
+      )}
     </Section>
   );
 }
