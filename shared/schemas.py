@@ -23,11 +23,25 @@ class SeriesCreate(BaseModel):
     description: str = Field("", max_length=500)
 
 
+class ActionItemEdit(BaseModel):
+    """Summary ▸ Edit에서 고친 할 일 한 줄. status는 화면이 원래 값을 그대로 돌려줍니다."""
+
+    assignee: str = Field("", max_length=100)
+    task: str = Field("", max_length=1000)
+    due: Optional[str] = Field(None, max_length=50)
+    status: Optional[str] = Field(None, max_length=30)
+
+
 class MeetingUpdate(BaseModel):
-    title: Optional[str] = None
-    participants: Optional[list[str]] = None
-    agenda: Optional[str] = None
+    title: Optional[str] = Field(None, max_length=200)
+    participants: Optional[list[str]] = Field(None, max_length=50)
+    agenda: Optional[str] = Field(None, max_length=1000)
     status: Optional[str] = None
+    # Summary ▸ Edit (직접 고치기). 빈 값/빈 목록으로 지울 수 있습니다.
+    headline: Optional[str] = Field(None, max_length=300)
+    summary: Optional[str] = Field(None, max_length=20000)
+    decisions: Optional[list[str]] = Field(None, max_length=100)
+    action_items: Optional[list[ActionItemEdit]] = Field(None, max_length=100)
 
 
 class SpeakerRename(BaseModel):

@@ -4,6 +4,7 @@ import { ClearablePassword } from "../components/ClearablePassword";
 import { Icon, type IconName } from "../components/Icon";
 import { Section } from "../components/Section";
 import { Status, fail, ok, type StatusMsg } from "../components/Status";
+import { passwordProblem } from "../passwordRules";
 import {
   getLang,
   getProfile,
@@ -275,6 +276,7 @@ function ProfileSettings({
 }
 
 function PasswordSettings() {
+  const { user } = useAuth();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [again, setAgain] = useState("");
@@ -283,8 +285,8 @@ function PasswordSettings() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (next.length < 8)
-      return setStatus(fail("Use at least 8 characters for the new password."));
+    const problem = passwordProblem(next, user.username);
+    if (problem) return setStatus(fail(problem));
     if (next !== again) return setStatus(fail("Passwords do not match"));
     setBusy(true);
     try {

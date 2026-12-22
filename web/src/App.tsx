@@ -368,13 +368,18 @@ export default function App() {
                 />
               )}
               {id === "analyze" && (
-                <AnalyzePage meetingId={selectedId} rev={rev} onUpdated={onUpdated} onOpenSettings={(section) => {
+                <AnalyzePage
+                  meetingId={selectedId}
+                  rev={rev}
+                  onUpdated={onUpdated}
+                  onMeetingSaved={() => refresh(selectedId)}
+                  onOpenSettings={(section) => {
                     go("settings");
                     pickSettings(section);
                   }}
                 />
               )}
-              {id === "list" && <ListPage meetings={meetings} rev={rev} />}
+              {id === "list" && <ListPage meetings={meetings} rev={rev} onDeleted={() => refresh()} />}
               {id === "settings" && (
                 <SettingsPage section={settingsSection} rev={rev} onUpdated={onUpdated} onSelect={pickSettings} />
               )}

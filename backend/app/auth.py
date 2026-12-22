@@ -187,7 +187,7 @@ class LoginRequest(BaseModel):
 
 class PasswordChange(BaseModel):
     current: str = Field(..., min_length=1, max_length=256)
-    new: str = Field(..., min_length=8, max_length=256)
+    new: str = Field(..., min_length=1, max_length=256)  # 실제 규칙은 password_problem
 
 
 class ProfileUpdate(BaseModel):
@@ -216,6 +216,38 @@ class SignupResendRequest(BaseModel):
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$")
 # 이메일: 모양만 봅니다(인증 메일은 아직 없음).
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# 비밀번호 규칙 (가입·비밀번호 변경. 로그인은 검사하지 않아서 옛 비밀번호로도 들어올 수 있습니다)
+#   8~32자 · 영문 자판의 글자만(ASCII 33~126: 영문·숫자·특수문자, 공백·한글·이모지 안 됨)
+#   숫자 1개 이상 · 특수문자 1개 이상 · 아이디와 다를 것(대소문자 무시). 화면 검사: web/src/passwordRules.ts
+PASSWORD_MIN, PASSWORD_MAX = 8, 32
+_PASSWORD_SPECIALS = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+
+
+def password_problem(password: str, username: str = "") -> str | None:
+    """규칙에 어긋나면 사용자에게 보여 줄 문구, 맞으면 None. 첫 번째로 걸린 규칙 하나만 알려 줍니다."""
+    if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
+        return tr(
+            f"비밀번호는 {PASSWORD_MIN}~{PASSWORD_MAX}자로 정하세요.",
+            f"Use {PASSWORD_MIN}–{PASSWORD_MAX} characters for the password.",
+        )
+    if any(ch.isspace() for ch in password):
+        return tr("비밀번호에는 공백을 쓸 수 없습니다.", "Spaces are not allowed in the password.")
+    if any(not (33 <= ord(ch) <= 126) for ch in password):
+        return tr(
+            "비밀번호에는 영문·숫자·특수문자만 쓸 수 있습니다(한글·이모지 안 됨).",
+            "Use only English letters, numbers and special characters (no Korean or emoji).",
+        )
+    if not any(ch.isdigit() for ch in password):
+        return tr("비밀번호에 숫자를 하나 이상 넣으세요.", "Include at least one number in the password.")
+    if not any(ch in _PASSWORD_SPECIALS for ch in password):
+        return tr(
+            "비밀번호에 특수문자(예: ! @ # $ %)를 하나 이상 넣으세요.",
+            "Include at least one special character (e.g. ! @ # $ %) in the password.",
+        )
+    if username and password.lower() == username.lower():
+        return tr("비밀번호를 아이디와 다르게 정하세요.", "The password must differ from the username.")
+    return None
 
 
 _BAD_LOGIN = ("아이디(이메일) 또는 비밀번호가 틀렸습니다.", "Wrong username/email or password.")
@@ -300,6 +332,8 @@ def change_password(payload: PasswordChange, request: Request):
         row = auth_store.get_user(conn, user["id"])
         if row is None or not auth_store.verify_password(payload.current, row["password_hash"]):
             raise HTTPException(status_code=400, detail=tr("지금 비밀번호가 틀렸습니다.", "The current password is wrong."))
+        if problem := password_problem(payload.new, row["username"]):
+            raise HTTPException(status_code=400, detail=problem)
         auth_store.set_password(conn, user["id"], payload.new)
         # 다른 기기의 로그인은 끊고, 지금 쓰는 세션만 남깁니다.
         auth_store.delete_other_sessions(conn, user["id"], getattr(request.state, "session_hash", None))
@@ -339,10 +373,8 @@ def signup(payload: SignupRequest, request: Request, response: Response):
             error = (400, tr("이메일 주소를 확인하세요 (예: name@example.com).", "Enter a valid email address (e.g. name@example.com)."))
         elif auth_store.get_user_by_email(conn, email) is not None:
             error = (409, tr("이미 쓰고 있는 이메일입니다.", "That email is already in use."))
-        elif len(payload.password) < 8:
-            error = (400, tr("비밀번호는 8자 이상으로 정하세요.", "Use at least 8 characters for the password."))
-        elif payload.password.lower() == username.lower():
-            error = (400, tr("비밀번호를 아이디와 다르게 정하세요.", "The password must differ from the username."))
+        elif problem := password_problem(payload.password, username):
+            error = (400, problem)
         elif auth_store.get_user_by_username(conn, username) is not None or auth_store.pending_username_taken(
             conn, username, email
         ):

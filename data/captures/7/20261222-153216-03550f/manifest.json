@@ -1,0 +1,115 @@
+{
+ "capture_id": "20261222-153216-03550f",
+ "meeting_id": 7,
+ "source": "device",
+ "device": {
+  "index": 21,
+  "name": "Headphone (Realtek(R) Audio)",
+  "rate": 48000,
+  "channels": 2
+ },
+ "mic": null,
+ "started_at": "2026-12-22 14:32:16",
+ "started_epoch": 1797917545.7815135,
+ "sample_rate": 16000,
+ "audio": "device.wav",
+ "state": "stopped",
+ "seconds": 43.3,
+ "segments": [
+  {
+   "idx": 1,
+   "file": "segments/0001.wav",
+   "start_sec": 3.9,
+   "end_sec": 7.8,
+   "live": {
+    "status": "ok",
+    "seq": 1,
+    "speaker": "Speaker 1",
+    "score": -1.0,
+    "text": "So what I'm going to do in this course"
+   }
+  },
+  {
+   "idx": 2,
+   "file": "segments/0002.wav",
+   "start_sec": 9.5,
+   "end_sec": 11.0,
+   "live": {
+    "status": "ok",
+    "seq": 2,
+    "speaker": "Speaker 1",
+    "score": 0.633,
+    "text": "Discuss"
+   }
+  },
+  {
+   "idx": 3,
+   "file": "segments/0003.wav",
+   "start_sec": 12.0,
+   "end_sec": 15.8,
+   "live": {
+    "status": "ok",
+    "seq": 3,
+    "speaker": "Speaker 1",
+    "score": 0.736,
+    "text": "mostly ideas that are already in"
+   }
+  },
+  {
+   "idx": 4,
+   "file": "segments/0004.wav",
+   "start_sec": 17.3,
+   "end_sec": 20.1,
+   "live": {
+    "status": "ok",
+    "seq": 4,
+    "speaker": "Speaker 1",
+    "score": 0.707,
+    "text": "the book called The Emotion Machine"
+   }
+  },
+  {
+   "idx": 5,
+   "file": "segments/0005.wav",
+   "start_sec": 20.3,
+   "end_sec": 22.8,
+   "live": {
+    "status": "ok",
+    "seq": 5,
+    "speaker": "Speaker 1",
+    "score": 0.779,
+    "text": "I'm sorry, I used that title"
+   }
+  },
+  {
+   "idx": 6,
+   "file": "segments/0006.wav",
+   "start_sec": 23.2,
+   "end_sec": 28.5,
+   "live": {
+    "status": "ok",
+    "seq": 6,
+    "speaker": "Speaker 1",
+    "score": 0.857,
+    "text": "and the older book called Society of Mind"
+   }
+  },
+  {
+   "idx": 7,
+   "file": "segments/0007.wav",
+   "start_sec": 34.8,
+   "end_sec": 43.3,
+   "live": {
+    "status": "ok",
+    "seq": 7,
+    "speaker": "Speaker 1",
+    "score": 0.87,
+    "text": "The books are not quite the same. They overlap a bit in material, but they're sort of complementary. I like the old one better"
+   }
+  }
+ ],
+ "finish": null,
+ "stopped_at": "2026-12-22 14:34:10",
+ "error": null,
+ "disconnected_at": null
+}

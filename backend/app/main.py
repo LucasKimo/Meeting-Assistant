@@ -485,12 +485,46 @@ def series_detail(series_id: int):
 def patch_meeting(meeting_id: int, payload: MeetingUpdate):
     if not db.get_meeting(meeting_id):
         raise HTTPException(status_code=404, detail="Meeting not found")
+    title = None
+    if payload.title is not None:
+        title = " ".join(payload.title.split())
+        if not title:
+            raise HTTPException(status_code=400, detail=tr("제목을 입력하세요.", "Enter a title."))
+    # 참가자: 공백 정리, 빈 이름·같은 이름은 한 번만 (회의 만들 때와 같은 규칙)
+    participants = None
+    if payload.participants is not None:
+        participants = []
+        for raw in payload.participants:
+            name = " ".join(raw.split())[:100]
+            if name and name not in participants:
+                participants.append(name)
+    # Summary ▸ Edit: 앞뒤 공백을 지우고, 빈 결정·할 일 줄은 버립니다.
+    decisions = None
+    if payload.decisions is not None:
+        decisions = [d.strip() for d in payload.decisions if d and d.strip()]
+    action_items = None
+    if payload.action_items is not None:
+        action_items = []
+        for a in payload.action_items:
+            task = " ".join(a.task.split())
+            if not task:
+                continue
+            item: dict = {"assignee": " ".join(a.assignee.split()) or None, "task": task}
+            if a.due and a.due.strip():
+                item["due"] = a.due.strip()
+            if a.status:
+                item["status"] = a.status
+            action_items.append(item)
     return db.update_meeting(
         meeting_id,
-        title=payload.title,
-        participants=payload.participants,
-        agenda=payload.agenda,
+        title=title,
+        participants=participants,
+        agenda=payload.agenda.strip() if payload.agenda is not None else None,
         status=payload.status,
+        headline=" ".join(payload.headline.split()) if payload.headline is not None else None,
+        summary=payload.summary.strip() if payload.summary is not None else None,
+        decisions=decisions,
+        action_items=action_items,
     )
 
 

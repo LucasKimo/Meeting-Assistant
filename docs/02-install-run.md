@@ -132,8 +132,6 @@ cd web; npm run dev
 python scripts/run_all.py
 ```
 
-샘플 시드: `python scripts/seed_sample.py`
-
 ## 2.5 ASR 예열
 
 ```powershell

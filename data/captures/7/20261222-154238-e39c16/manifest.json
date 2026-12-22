@@ -1,0 +1,261 @@
+{
+ "capture_id": "20261222-154238-e39c16",
+ "meeting_id": 7,
+ "source": "device",
+ "device": {
+  "index": 21,
+  "name": "Headphone (Realtek(R) Audio)",
+  "rate": 48000,
+  "channels": 2
+ },
+ "mic": null,
+ "started_at": "2026-12-22 14:42:38",
+ "started_epoch": 1797918160.8246026,
+ "sample_rate": 16000,
+ "audio": "device.wav",
+ "state": "stopped",
+ "seconds": 88.36,
+ "segments": [
+  {
+   "idx": 1,
+   "file": "segments/0001.wav",
+   "start_sec": 2.2,
+   "end_sec": 4.9,
+   "live": {
+    "status": "ok",
+    "seq": 8,
+    "speaker": "Speaker 1",
+    "score": 0.771,
+    "text": "Chapters are all one page long"
+   }
+  },
+  {
+   "idx": 2,
+   "file": "segments/0002.wav",
+   "start_sec": 6.6,
+   "end_sec": 9.1,
+   "live": {
+    "status": "ok",
+    "seq": 9,
+    "speaker": "Speaker 1",
+    "score": 0.788,
+    "text": "They're moderately independent"
+   }
+  },
+  {
+   "idx": 3,
+   "file": "segments/0003.wav",
+   "start_sec": 9.1,
+   "end_sec": 18.0,
+   "live": {
+    "status": "ok",
+    "seq": 10,
+    "speaker": "Speaker 1",
+    "score": 0.908,
+    "text": "If you don't like one, you can skip it. The new book is much denser and has a smaller number of"
+   }
+  },
+  {
+   "idx": 4,
+   "file": "segments/0004.wav",
+   "start_sec": 18.0,
+   "end_sec": 20.2,
+   "live": {
+    "status": "ok",
+    "seq": 11,
+    "speaker": "Speaker 1",
+    "score": 0.662,
+    "text": "law captures, and I think it's"
+   }
+  },
+  {
+   "idx": 5,
+   "file": "segments/0005.wav",
+   "start_sec": 23.1,
+   "end_sec": 26.4,
+   "live": {
+    "status": "ok",
+    "seq": 12,
+    "speaker": "Speaker 1",
+    "score": 0.841,
+    "text": "Over the years, I got lots of reactions from"
+   }
+  },
+  {
+   "idx": 6,
+   "file": "segments/0006.wav",
+   "start_sec": 26.9,
+   "end_sec": 33.0,
+   "live": {
+    "status": "ok",
+    "seq": 13,
+    "speaker": "Speaker 1",
+    "score": 0.872,
+    "text": "young people in high school, for example, almost all of whom"
+   }
+  },
+  {
+   "idx": 7,
+   "file": "segments/0007.wav",
+   "start_sec": 33.4,
+   "end_sec": 40.1,
+   "live": {
+    "status": "ok",
+    "seq": 14,
+    "speaker": "Speaker 1",
+    "score": 0.897,
+    "text": "like the Society of Mind and found it easy to read and seemed to understand it"
+   }
+  },
+  {
+   "idx": 8,
+   "file": "segments/0008.wav",
+   "start_sec": 40.1,
+   "end_sec": 44.4,
+   "live": {
+    "status": "ok",
+    "seq": 15,
+    "speaker": "Speaker 1",
+    "score": 0.851,
+    "text": "There are lots of criticisms by older people who"
+   }
+  },
+  {
+   "idx": 9,
+   "file": "segments/0009.wav",
+   "start_sec": 46.3,
+   "end_sec": 52.2,
+   "live": {
+    "status": "ok",
+    "seq": 16,
+    "speaker": "Speaker 1",
+    "score": 0.853,
+    "text": "Maybe some of them found it harder to put so many fragments together. Who knows"
+   }
+  },
+  {
+   "idx": 10,
+   "file": "segments/0010.wav",
+   "start_sec": 52.3,
+   "end_sec": 54.3,
+   "live": {
+    "status": "ok",
+    "seq": 17,
+    "speaker": "Speaker 1",
+    "score": 0.545,
+    "text": "But"
+   }
+  },
+  {
+   "idx": 11,
+   "file": "segments/0011.wav",
+   "start_sec": 54.9,
+   "end_sec": 57.0,
+   "live": {
+    "status": "ok",
+    "seq": 18,
+    "speaker": "Speaker 1",
+    "score": 0.785,
+    "text": "Most of this class"
+   }
+  },
+  {
+   "idx": 12,
+   "file": "segments/0012.wav",
+   "start_sec": 58.2,
+   "end_sec": 61.3,
+   "live": {
+    "status": "ok",
+    "seq": 19,
+    "speaker": "Speaker 1",
+    "score": 0.875,
+    "text": "Most of the things I'd like to say are in those books"
+   }
+  },
+  {
+   "idx": 13,
+   "file": "segments/0013.wav",
+   "start_sec": 61.3,
+   "end_sec": 63.0,
+   "live": {
+    "status": "ok",
+    "seq": 20,
+    "speaker": "Speaker 1",
+    "score": 0.755,
+    "text": "So it's really"
+   }
+  },
+  {
+   "idx": 14,
+   "file": "segments/0014.wav",
+   "start_sec": 63.0,
+   "end_sec": 68.9,
+   "live": {
+    "status": "ok",
+    "seq": 21,
+    "speaker": "Speaker 1",
+    "score": 0.88,
+    "text": "like a big seminar and all my hope is that"
+   }
+  },
+  {
+   "idx": 15,
+   "file": "segments/0015.wav",
+   "start_sec": 69.8,
+   "end_sec": 75.4,
+   "live": {
+    "status": "ok",
+    "seq": 22,
+    "speaker": "Speaker 1",
+    "score": 0.907,
+    "text": "Everyone who comes to this class would have a couple of questions that"
+   }
+  },
+  {
+   "idx": 16,
+   "file": "segments/0016.wav",
+   "start_sec": 76.9,
+   "end_sec": 78.8,
+   "live": {
+    "status": "ok",
+    "seq": 23,
+    "speaker": "Speaker 1",
+    "score": 0.779,
+    "text": "to discuss"
+   }
+  },
+  {
+   "idx": 17,
+   "file": "segments/0017.wav",
+   "start_sec": 78.8,
+   "end_sec": 83.3,
+   "live": {
+    "status": "ok",
+    "seq": 24,
+    "speaker": "Speaker 1",
+    "score": 0.869,
+    "text": "And if I can't answer them, maybe some others if you can"
+   }
+  },
+  {
+   "idx": 18,
+   "file": "segments/0018.wav",
+   "start_sec": 83.3,
+   "end_sec": 88.36,
+   "live": {
+    "status": "ok",
+    "seq": 25,
+    "speaker": "Speaker 1",
+    "score": 0.899,
+    "text": "I'd like to think of this as a super seminar. And normally I don't prepare lectures"
+   }
+  }
+ ],
+ "finish": {
+  "job_id": "c8b2286c2f3146a788e80c917aa49448",
+  "status": "done"
+ },
+ "stopped_at": "2026-12-22 14:44:12",
+ "error": null,
+ "disconnected_at": null
+}

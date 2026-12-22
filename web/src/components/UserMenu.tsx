@@ -12,6 +12,9 @@ export function UserMenu({ onProfile }: { onProfile: () => void }) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const listId = useId();
   const initial = (user.display_name || user.username).trim().charAt(0).toUpperCase() || "?";
+  // The header button shows only the first name (first word), so a long name keeps the button short.
+  // The full name stays in the tooltip and at the top of the menu.
+  const firstName = (user.display_name || user.username).trim().split(/\s+/)[0] || user.username;
 
   useEffect(() => {
     if (!open) return;
@@ -58,7 +61,7 @@ export function UserMenu({ onProfile }: { onProfile: () => void }) {
         <span className="user-initial" aria-hidden="true">
           {initial}
         </span>
-        <span className="user-name">{user.display_name}</span>
+        <span className="user-name">{firstName}</span>
         <Icon name="chevron" size={12} className="nav-menu-chevron" />
       </button>
       <div id={listId} className={`nav-menu-list user-menu-list ${open ? "open" : ""}`}>

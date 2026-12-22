@@ -3,6 +3,7 @@ import { api, errorMessage } from "../api";
 import { ClearablePassword } from "../components/ClearablePassword";
 import { BrandMark, Icon } from "../components/Icon";
 import { Status, fail, ok, type StatusMsg } from "../components/Status";
+import { passwordProblem } from "../passwordRules";
 import type { AuthUser } from "../types";
 
 // Shown instead of the app until someone logs in. "Create an account" switches to the sign-up
@@ -209,7 +210,8 @@ function SignupForm({
       return setStatus(fail("Use 3–32 letters, numbers, dots, underscores or dashes for the username."));
     }
     if (!EMAIL_RE.test(mail)) return setStatus(fail("Enter a valid email address (e.g. name@example.com)."));
-    if (password.length < 8) return setStatus(fail("Use at least 8 characters for the password."));
+    const problem = passwordProblem(password, user);
+    if (problem) return setStatus(fail(problem));
     if (password !== again) return setStatus(fail("Passwords do not match"));
     setBusy(true);
     setStatus(null);

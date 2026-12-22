@@ -8,6 +8,7 @@ import { Status, fail, ok, type StatusMsg } from "../components/Status";
 import { Section } from "../components/Section";
 import { SlackPanel, channelLabel } from "../components/SlackPanel";
 import { EmailPanel } from "../components/EmailPanel";
+import { SummaryEditor } from "../components/SummaryEditor";
 import type { Meeting, SlackChannel } from "../types";
 
 interface Props {
@@ -15,13 +16,15 @@ interface Props {
   /** Bumps whenever any tab changes a meeting (e.g. "End meeting and create notes" in step 3). */
   rev: number;
   onUpdated: () => void;
+  /** After Summary ▸ Edit saves: the app re-reads the meeting list so the sidebar shows the new title. */
+  onMeetingSaved?: () => void;
   /** Go to Settings ▸ Slack (Slack/Teams channels) or ▸ Email (address book). */
   onOpenSettings: (section: "slack" | "email") => void;
 }
 
 // Shows the analysis saved for the selected meeting. "End meeting and create notes" runs the
 // same LangGraph analysis and saves it, so its result appears here too.
-export function AnalyzePage({ meetingId, rev, onUpdated, onOpenSettings }: Props) {
+export function AnalyzePage({ meetingId, rev, onUpdated, onMeetingSaved, onOpenSettings }: Props) {
   const [status, setStatus] = useState<StatusMsg | null>(null);
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [running, setRunning] = useState(false);
@@ -35,6 +38,9 @@ export function AnalyzePage({ meetingId, rev, onUpdated, onOpenSettings }: Props
   const [slackStatus, setSlackStatus] = useState<StatusMsg | null>(null);
   // Set after speakers are renamed: the summary text was patched word by word, so offer a rewrite.
   const [renamedHint, setRenamedHint] = useState(false);
+  // Summary ▸ Edit: the summary, decisions and action items turn into fields until Save or Cancel.
+  const [editing, setEditing] = useState(false);
+  useEffect(() => setEditing(false), [meetingId]);
 
   useEffect(() => {
     if (meetingId == null) {
@@ -157,9 +163,21 @@ export function AnalyzePage({ meetingId, rev, onUpdated, onOpenSettings }: Props
               {"Send by Email"}
             </button>
             <button
+              className="secondary"
+              onClick={() => {
+                setShare(null);
+                setEditing(true);
+              }}
+              disabled={editing || running}
+              title="Change the summary, decisions and action items yourself"
+            >
+              <Icon name="edit" />
+              {"Edit"}
+            </button>
+            <button
               className="ghost"
               onClick={run}
-              disabled={running}
+              disabled={running || editing}
               title="Write the summary, decisions and action items again from the transcript"
             >
               <Icon name="refresh" />
@@ -225,7 +243,22 @@ export function AnalyzePage({ meetingId, rev, onUpdated, onOpenSettings }: Props
               </span>
             </div>
           )}
-          <MeetingView meeting={meeting} headless />
+          {editing ? (
+            <SummaryEditor
+              meeting={meeting}
+              onCancel={() => setEditing(false)}
+              onSaved={(m) => {
+                setMeeting(m);
+                setEditing(false);
+                setRenamedHint(false);
+                setStatus(ok("Saved your changes to the summary."));
+                onUpdated();
+                onMeetingSaved?.();
+              }}
+            />
+          ) : (
+            <MeetingView meeting={meeting} headless />
+          )}
         </>
       ) : null}
     </Section>

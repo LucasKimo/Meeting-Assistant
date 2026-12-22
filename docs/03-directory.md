@@ -43,12 +43,10 @@ FINAL_PROJECT/
 │   └── db.py                  # SQLite
 │
 ├── data/
-│   ├── samples/
 │   └── uploads/
 │
 └── scripts/
-    ├── run_all.py
-    └── seed_sample.py
+    └── run_all.py
 ```
 
 ## 원본 매핑

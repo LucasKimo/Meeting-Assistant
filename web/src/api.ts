@@ -123,7 +123,19 @@ export const api = {
   createSeries: (name: string, description: string) =>
     request<Series>("/api/v1/series", json("POST", { name, description })),
   getSeries: (id: number) => request<SeriesDetail>(`/api/v1/series/${id}`),
-  updateMeeting: (id: number, fields: { title?: string; participants?: string[]; agenda?: string }) =>
+  updateMeeting: (
+    id: number,
+    fields: {
+      title?: string;
+      participants?: string[];
+      agenda?: string;
+      // Summary ▸ Edit
+      headline?: string;
+      summary?: string;
+      decisions?: string[];
+      action_items?: { assignee: string; task: string; due: string | null; status: string | null }[];
+    },
+  ) =>
     request<Meeting>(`/api/v1/meetings/${id}`, json("PATCH", fields)),
   deleteMeeting: (id: number) =>
     request<{ deleted: boolean; id: number }>(`/api/v1/meetings/${id}`, { method: "DELETE" }),

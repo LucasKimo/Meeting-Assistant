@@ -6,13 +6,16 @@ interface Props {
   /** Leave out label, title and intro when the page heading already names the card. */
   title?: React.ReactNode;
   intro?: React.ReactNode;
+  /** Shown above the head (label, title), e.g. All Meetings' search and filters. */
+  top?: React.ReactNode;
   className?: string;
   children: React.ReactNode;
 }
 
-export function Section({ label, title, intro, className, children }: Props) {
+export function Section({ label, title, intro, top, className, children }: Props) {
   return (
     <section className={`block ${className ?? ""}`}>
+      {top}
       {(label || title || intro) && (
         <div className="block-head">
           {label && <span className="eyebrow">{label}</span>}

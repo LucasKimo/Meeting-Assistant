@@ -664,10 +664,12 @@ button.password-toggle:hover::after, button.password-toggle:focus-visible::after
 }
 .header-actions button.user-chip:hover:not(:disabled) { background: var(--hover); border-color: var(--line-strong); }
 .user-initial {
-  display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+  flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
   background: var(--ink); color: var(--paper); font-size: 0.8rem; font-weight: 600;
 }
-.user-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Grows with the name, but only a little: past 96px the name ends in … (full name in the tooltip and menu). */
+.user-name { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.header-actions button.user-chip .nav-menu-chevron { flex: none; }
 @media (max-width: 820px) { .user-name { display: none; } .header-actions button.user-chip { padding: 0 4px; } }
 /* A button that reads like an inline link (jumps to another page or part of Settings). */
 button.link-btn {
@@ -738,6 +740,28 @@ button.link-btn:hover:not(:disabled) { background: none; border: 0; color: var(-
 /* A recurring meeting row opens into its sessions, indented one level. */
 .session-list { margin: 0 0 12px 28px; border-top: 1px solid var(--line); }
 .session-list .meeting-row:last-child { border-bottom: 0; }
+
+/* All Meetings: search, filters and Select mode. */
+.list-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
+/* A <label>, which is a column everywhere else: here the icon and the field sit on one line. */
+.list-search { flex: 1 1 260px; display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 0 12px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink-soft); }
+.list-search:focus-within { border-color: var(--ink); }
+.list-search > svg { flex: none; }
+.list-search input { flex: 1; min-width: 0; width: auto; border: 0; outline: 0; background: transparent; padding: 0; min-height: 44px; box-shadow: none; }
+.list-search input:focus, .list-search input:focus-visible { border: 0; outline: 0; box-shadow: none; }
+.list-toolbar select { flex: 0 0 auto; width: auto; }
+.list-selectbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 12px; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--hover); }
+.list-selectbar-actions { margin-left: auto; display: inline-flex; gap: 8px; }
+.list-count { margin: 0 0 8px; }
+/* Above the "Archive" heading: a little more room before the heading starts. */
+.block > .list-toolbar { margin-bottom: 20px; }
+/* In Select mode a checkbox sits left of each row; the row border moves to the whole line. */
+.list-item.selecting { display: flex; align-items: flex-start; gap: 4px; border-bottom: 1px solid var(--line); }
+.list-item.selecting > .meeting-row { flex: 1; min-width: 0; border-bottom: 0; }
+.session-list > .list-item.selecting:last-child { border-bottom: 0; }
+.row-check { flex: none; width: 18px; height: 18px; margin: 19px 6px 0 4px; cursor: pointer; }
 
 /* ── Recurring meetings ─────────────────────────────────────── */
 .series-list { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
@@ -927,3 +951,28 @@ button.session-row:hover:not(:disabled) { background: var(--hover); color: var(-
 
 /* Sign-up email code (LoginPage VerifyEmail) */
 .code-input { font-size: 1.4rem; letter-spacing: 0.4em; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* Live Meeting: "Stopping…" shown in place of Stop recording while the last captions finish. */
+button.stopping-btn:disabled { opacity: 1; cursor: progress; color: var(--ink-soft); }
+.btn-spinner {
+  display: inline-block; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid currentColor; border-right-color: transparent;
+  animation: btn-spin 0.8s linear infinite;
+}
+@keyframes btn-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .btn-spinner { animation-duration: 2.4s; } }
+
+/* Summary ▸ Edit */
+.summary-editor { margin-top: 16px; }
+.summary-editor textarea { width: 100%; min-height: 160px; resize: vertical; font: inherit; line-height: 1.55; }
+.summary-editor-list { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.summary-editor-list legend { padding: 0; margin-bottom: 6px; font-weight: 600; font-size: 0.95rem; }
+.summary-editor-row { display: flex; gap: 8px; align-items: center; }
+.summary-editor-row input { flex: 1 1 auto; min-width: 0; }
+.summary-editor-row .action-who { flex: 0 1 140px; }
+.summary-editor-row .action-due { flex: 0 1 150px; }
+.summary-editor-row button.icon-only { flex: none; width: 36px; min-height: 36px; padding: 0; justify-content: center; }
+@media (max-width: 640px) {
+  .summary-editor-row.action-row { flex-wrap: wrap; }
+  .summary-editor-row.action-row .action-task { flex-basis: 100%; order: -1; }
+}

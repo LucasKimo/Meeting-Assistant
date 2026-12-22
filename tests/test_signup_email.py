@@ -172,5 +172,67 @@ class Mailer(unittest.TestCase):
         self.assertTrue(mailer.valid_address("kim.lee+meet@example.co.kr"))
 
 
+
+class PasswordRules(unittest.TestCase):
+    """8–32자 · 영문 자판 글자만(공백·한글·이모지 안 됨) · 숫자 1개 이상 · 특수문자 1개 이상 · 아이디와 다름.
+    가입과 비밀번호 변경에 적용되고, 로그인은 검사하지 않습니다."""
+
+    BAD = {
+        "short": "ab1!",
+        "too long (33)": "a" * 30 + "1!x",
+        "space": "abc def1!",
+        "korean": "비밀번호abc1!",
+        "emoji": "abcdefg1!😀",
+        "no number": "abcdefgh!!",
+        "no special": "abcdefgh12",
+    }
+
+    def setUp(self):
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(mailer, "is_configured", return_value=True).start()
+        self.mails: list[str] = []
+        mock.patch.object(mailer, "send_mail", side_effect=lambda to, *a, **k: self.mails.append(to)).start()
+        with db.connect() as conn:
+            conn.execute("DELETE FROM login_attempts")
+            conn.execute("DELETE FROM signup_pending")
+
+    def test_rule_function(self):
+        for label, pw in self.BAD.items():
+            with self.subTest(label):
+                self.assertIsNotNone(auth.password_problem(pw))
+        for ok in ("abcdefg1!", "A1!" + "b" * 29, "Pass_word-2026", "~1aaaaaa"):
+            with self.subTest(ok=ok):
+                self.assertIsNone(auth.password_problem(ok))
+        self.assertIsNotNone(auth.password_problem("Rule-user1", "rule-USER1"))  # 아이디와 같음(대소문자 무시)
+
+    def test_signup_refuses_bad_passwords(self):
+        for i, (label, pw) in enumerate(self.BAD.items()):
+            with self.subTest(label):
+                res = TestClient(app).post(
+                    "/api/v1/auth/signup",
+                    json={"username": f"ruleuser{i}", "email": f"rule{i}@example.com", "password": pw, "code": ""},
+                    headers=CSRF,
+                )
+                self.assertEqual(res.status_code, 400, res.text)
+        self.assertEqual(self.mails, [])  # 코드 메일도 안 감
+
+    def test_change_password_uses_rules_but_old_password_still_logs_in(self):
+        with db.connect() as conn:  # 옛 규칙으로 만든 비밀번호(숫자·특수문자 없음)
+            auth_store.create_user(conn, "oldrules", "longpasswordonly", email="oldrules@example.com")
+        client = TestClient(app)
+        self.assertEqual(
+            client.post("/api/v1/auth/login", json={"username": "oldrules", "password": "longpasswordonly"}, headers=CSRF).status_code,
+            200,
+        )
+        change = lambda new: client.post(  # noqa: E731
+            "/api/v1/auth/password", json={"current": "longpasswordonly", "new": new}, headers=CSRF
+        )
+        for label, pw in self.BAD.items():
+            with self.subTest(label):
+                self.assertEqual(change(pw).status_code, 400)
+        self.assertEqual(change("New-pass1").status_code, 200)
+        self.assertEqual(login("oldrules", "New-pass1").status_code, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

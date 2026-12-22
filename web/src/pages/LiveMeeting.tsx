@@ -7,7 +7,7 @@ import { formatClock, useDeviceCapture } from "../audio/systemCapture";
 import { TranscriptList } from "../components/MeetingView";
 import { Icon } from "../components/Icon";
 import { ProgressBar, fromJob, type Progress } from "../components/ProgressBar";
-import { Status, fail, info, ok, type StatusMsg } from "../components/Status";
+import { Status, busy, fail, info, ok, type StatusMsg } from "../components/Status";
 import { Section } from "../components/Section";
 import type { CaptureDevices, CaptureStatus, Meeting, Utterance } from "../types";
 
@@ -131,6 +131,12 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
   const [canRetry, setCanRetry] = useState(false);
   const dev = useDeviceCapture(meetingId, onTranscript);
   const [recording, setRecording] = useState(false);
+  // Stop was pressed and the last captions are still being finished (can take a few seconds):
+  // the button turns into a grey "Stopping…" so the click visibly registered.
+  const [stopping, setStopping] = useState(false);
+  // Stopped at least once for this meeting: the start button then reads "Continue recording".
+  const [stoppedOnce, setStoppedOnce] = useState(false);
+  useEffect(() => setStoppedOnce(false), [meetingId]);
   const [listening, setListening] = useState(false);
   const [status, setStatus] = useState<StatusMsg | null>(null);
   const [result, setResult] = useState<Meeting | null>(null);
@@ -254,6 +260,11 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
     [meetingId, onTranscript],
   );
 
+  // After a stop, or once the meeting has captions, recording again adds to the same meeting
+  // (each recording is kept and they are joined in order when the meeting ends).
+  const resumes = stoppedOnce || transcript.length > 0 || (dev.status?.saved_sec ?? 0) > 0;
+  const startLabel = resumes ? "Continue recording" : "Start recording";
+
   async function start() {
     if (meetingId == null) return setStatus(fail("Choose a meeting first."));
     if (!ready) {
@@ -302,19 +313,28 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
     const mic = micRef.current;
     const seg = segRef.current;
     micRef.current = null;
-    setRecording(false);
     setListening(false);
-    if (!mic || !seg) return;
-    await mic.stop();
-    const rest = seg.flush();
-    segRef.current = null;
-    if (rest) sendFinal(rest);
-    else {
-      uttIdRef.current += 1;
-      showInterim(null);
-      setStatus(info("Recording stopped."));
+    if (!mic || !seg) {
+      setRecording(false);
+      return;
     }
-    await queueRef.current;
+    setStopping(true);
+    try {
+      await mic.stop();
+      const rest = seg.flush();
+      segRef.current = null;
+      if (rest) sendFinal(rest);
+      else {
+        uttIdRef.current += 1;
+        showInterim(null);
+      }
+      await queueRef.current;
+      setStatus(ok("Recording stopped. Press “End meeting and create notes” when you are done."));
+    } finally {
+      setRecording(false);
+      setStopping(false);
+      setStoppedOnce(true);
+    }
   }
 
   // If the meeting on screen changes while recording, stop and flush into the meeting that was
@@ -347,6 +367,8 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
   }
 
   async function stopDevice() {
+    setStopping(true);
+    setStatus(busy("Stopping… saving the audio and finishing the last captions."));
     try {
       const saved = await dev.stop();
       if (saved && !saved.saved) setStatus(fail(`Saving the recording failed: ${saved.error ?? ""}. What was saved is kept.`));
@@ -359,6 +381,9 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
         );
     } catch (err) {
       setStatus(fail(`Could not stop the recording: ${errorMessage(err)}`));
+    } finally {
+      setStopping(false);
+      setStoppedOnce(true);
     }
   }
 
@@ -474,13 +499,19 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
           })}
         </div>
 
-        {source === "mic" && (
-          <p className="source-note">
-            {ready
-              ? "Uses this browser's microphone. Everyone's voice is enrolled, so names are filled in as people talk."
-              : "Uses this browser's microphone and needs every participant's voice enrolled (Enroll Voices). For an online call, pick one of the other options instead."}
-          </p>
-        )}
+        {source === "mic" &&
+          (ready ? (
+            <p className="source-note">
+              {"Uses this browser's microphone. Everyone's voice is enrolled, so names are filled in as people talk."}
+            </p>
+          ) : (
+            // Not ready: shown like an error (red ! icon), since Start stays off until everyone is enrolled.
+            <Status
+              msg={fail(
+                "Uses this browser's microphone and needs every participant's voice enrolled (Enroll Voices). For an online call, pick one of the other options instead.",
+              )}
+            />
+          ))}
         {isDevice && devices && !devices.available && (
           <p className="source-note">{`Device audio is not available: ${devices.reason ?? "unknown reason"}`}</p>
         )}
@@ -522,7 +553,9 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
       </fieldset>
       <div className="row">
         {isDevice ? (
-          dev.recording ? (
+          stopping ? (
+            <StoppingButton />
+          ) : dev.recording ? (
             <button className="danger" onClick={stopDevice}>
               <Icon name="stop" /> {"Stop recording"}
             </button>
@@ -538,24 +571,26 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
                 progress !== null
               }
             >
-              <Icon name="mic" /> {"Start recording"}
+              <Icon name="mic" /> {startLabel}
             </button>
           )
+        ) : stopping ? (
+          <StoppingButton />
         ) : recording ? (
           <button className="danger" onClick={stop}>
             <Icon name="stop" /> {"Stop recording"}
           </button>
         ) : (
           <button className="secondary" onClick={start} disabled={meetingId == null || !ready}>
-            <Icon name="mic" /> {"Start recording"}
+            <Icon name="mic" /> {startLabel}
           </button>
         )}
-        {recording && (
+        {recording && !stopping && (
           <span className={`live-indicator ${listening ? "hearing" : ""}`}>
             {listening ? "Listening…" : "Waiting"}
           </span>
         )}
-        <button onClick={finish} disabled={meetingId == null || progress !== null}>
+        <button onClick={finish} disabled={meetingId == null || progress !== null || stopping}>
           <Icon name="sparkle" />
           {"End meeting and create notes"}
         </button>
@@ -631,5 +666,15 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
         <TranscriptList utterances={transcript} />
       )}
     </Section>
+  );
+}
+
+/** Shown in place of "Stop recording" while stopping: grey, not clickable, with a spinning ring. */
+function StoppingButton() {
+  return (
+    <button className="secondary stopping-btn" disabled aria-busy="true">
+      <span className="btn-spinner" aria-hidden="true" />
+      {"Stopping…"}
+    </button>
   );
 }
