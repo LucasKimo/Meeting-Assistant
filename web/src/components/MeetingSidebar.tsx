@@ -4,7 +4,7 @@ import { groupOf } from "./ChatSidebar";
 import type { Meeting, Series } from "../types";
 
 // Left sidebar of the pages that work on one meeting (Live meeting, Summary): pick the current
-// meeting, refresh the list, delete a meeting (asks once more inline). Same look as the chat
+// meeting, delete a meeting (asks once more inline). Same look as the chat
 // history sidebar. Sessions of one recurring meeting are folded under its name and open like a
 // dropdown; the one holding the current meeting starts open. On narrow screens the sidebar sits
 // above the page instead of beside it.
@@ -19,11 +19,7 @@ interface Props {
   /** Shown only on the Live meeting page. */
   onNew?: () => void;
   onSelect: (id: number) => void;
-  onRefresh: () => void;
-  /** Ask the app to explain what a delete removes (status line). */
-  onConfirmDelete: (m: Meeting) => void;
   onDelete: (m: Meeting) => void;
-  onCancelDelete: () => void;
 }
 
 type Entry =
@@ -74,10 +70,7 @@ export function MeetingSidebar({
   drafting,
   onNew,
   onSelect,
-  onRefresh,
-  onConfirmDelete,
   onDelete,
-  onCancelDelete,
 }: Props) {
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [open, setOpen] = useState<Set<number>>(new Set());
@@ -130,10 +123,7 @@ export function MeetingSidebar({
               type="button"
               className="mini"
               autoFocus
-              onClick={() => {
-                setConfirmId(null);
-                onCancelDelete();
-              }}
+              onClick={() => setConfirmId(null)}
             >
               {"Cancel"}
             </button>
@@ -152,10 +142,7 @@ export function MeetingSidebar({
             <button
               type="button"
               className="chat-item-delete"
-              onClick={() => {
-                setConfirmId(m.id);
-                onConfirmDelete(m);
-              }}
+              onClick={() => setConfirmId(m.id)}
               aria-label={`Delete ${label}`}
             >
               <Icon name="trash" size={16} />
@@ -170,10 +157,7 @@ export function MeetingSidebar({
     <aside className="chat-sidebar meeting-sidebar">
       <nav className="chat-sidebar-inner" aria-label="Meetings">
         <div className="meeting-sidebar-head">
-          <h2 className="chat-group-title">{"Current meeting"}</h2>
-          <button type="button" className="mini" onClick={onRefresh} aria-label="Refresh the meeting list">
-            <Icon name="refresh" size={15} />
-          </button>
+          <h2 className="chat-group-title">{"Meetings"}</h2>
         </div>
         {onNew && (
           <button

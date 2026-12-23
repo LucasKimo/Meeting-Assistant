@@ -6,18 +6,21 @@ export type Tone = "info" | "ok" | "error" | "busy";
 export interface StatusMsg {
   tone: Tone;
   text: string;
+  /** Show as a toast that goes away by itself (always true for "ok"). */
+  toast?: boolean;
 }
 
 /** How long a success message stays before it goes away by itself. */
-export const OK_HIDE_MS = 3000;
-const OK_FADE_MS = 250;
+export const OK_HIDE_MS = 2500;
+const OK_FADE_MS = 320; // matches .toast.leaving in styles.css
 
 export function Status({ msg }: { msg: StatusMsg | null }) {
   if (!msg) return null;
   // Success messages ("Saved …", "Deleted …") show as a small toast at the top of the screen, so
   // nothing on the page moves, and go away after 3 seconds. Errors, progress and notes (such as a
   // delete confirmation) stay in place next to what they are about.
-  if (msg.tone === "ok") return <Toast key={toastKey(msg)} msg={msg} />;
+  // A note made with toastInfo() goes the same way.
+  if (msg.tone === "ok" || msg.toast) return <Toast key={toastKey(msg)} msg={msg} />;
   return (
     <p className={`status status-${msg.tone}`} role={msg.tone === "error" ? "alert" : "status"}>
       {msg.tone === "error" && <AlertIcon />}
@@ -66,7 +69,7 @@ function Toast({ msg }: { msg: StatusMsg }) {
   if (phase === "gone") return null;
   return createPortal(
     <div className={`toast ${phase === "out" ? "leaving" : ""}`}>
-      <CheckIcon />
+      {msg.tone === "ok" ? <CheckIcon /> : <InfoIcon />}
       <span>{msg.text}</span>
     </div>,
     toastHost(),
@@ -78,6 +81,17 @@ function CheckIcon() {
     <svg className="toast-icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <circle cx="12" cy="12" r="11" fill="currentColor" />
       <path d="m7.5 12.5 3 3 6-6.5" fill="none" stroke="var(--surface)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** Grey disc with an "i": a short note shown as a toast (toastInfo). */
+function InfoIcon() {
+  return (
+    <svg className="toast-icon toast-icon-info" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <circle cx="12" cy="12" r="11" fill="currentColor" />
+      <circle cx="12" cy="7.25" r="1.4" fill="var(--surface)" />
+      <path d="M12 11v6.5" stroke="var(--surface)" strokeWidth="2.4" strokeLinecap="round" />
     </svg>
   );
 }
@@ -95,5 +109,7 @@ function AlertIcon() {
 
 export const ok = (text: string): StatusMsg => ({ tone: "ok", text });
 export const info = (text: string): StatusMsg => ({ tone: "info", text });
+/** A note that shows as a toast and goes away by itself, like ok(). */
+export const toastInfo = (text: string): StatusMsg => ({ tone: "info", text, toast: true });
 export const busy = (text: string): StatusMsg => ({ tone: "busy", text });
 export const fail = (text: string): StatusMsg => ({ tone: "error", text });

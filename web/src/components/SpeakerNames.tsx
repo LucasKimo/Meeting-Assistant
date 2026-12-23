@@ -69,16 +69,17 @@ export function SpeakerNames({ meeting, onRenamed }: Props) {
       .map(([label, name]) => [label, name.trim()] as const)
       .filter(([label, name]) => name && name !== label),
   );
-  const pending = Object.keys(renames).length;
 
-  async function save() {
+  /** Save one speaker's new name (the Save next to its box, or Enter). */
+  async function save(label: string) {
+    const name = renames[label];
+    if (!name) return;
     setSaving(true);
-    setStatus(busy("Saving names…"));
+    setStatus(busy("Saving the name…"));
     try {
-      const updated = await api.renameSpeakers(meeting.id, renames);
-      setNames({});
-      setEditing(new Set());
-      setStatus(ok(`Renamed ${pending} speaker${pending === 1 ? "" : "s"}. Slack posts now use these names.`));
+      const updated = await api.renameSpeakers(meeting.id, { [label]: name });
+      cancelEdit(label);
+      setStatus(ok(`Renamed to ${name}.`));
       onRenamed(updated);
     } catch (err) {
       setStatus(fail(`Could not rename: ${errorMessage(err)}`));
@@ -119,7 +120,23 @@ export function SpeakerNames({ meeting, onRenamed }: Props) {
                   autoFocus={editing.has(r.label)}
                   onFocus={(e) => editing.has(r.label) && e.target.select()}
                   onChange={(e) => setNames((cur) => ({ ...cur, [r.label]: e.target.value }))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (!saving) void save(r.label);
+                    } else if (e.key === "Escape" && editing.has(r.label)) {
+                      cancelEdit(r.label);
+                    }
+                  }}
                 />
+                <button
+                  type="button"
+                  onClick={() => save(r.label)}
+                  disabled={saving || !renames[r.label]}
+                  aria-label={`Save the new name for ${r.label}`}
+                >
+                  {"Save"}
+                </button>
                 {editing.has(r.label) && (
                   <button
                     type="button"
@@ -136,11 +153,6 @@ export function SpeakerNames({ meeting, onRenamed }: Props) {
           </li>
         ))}
       </ul>
-      <div className="row">
-        <button onClick={save} disabled={saving || pending === 0}>
-          {"Save names"}
-        </button>
-      </div>
       <Status msg={status} />
     </section>
   );

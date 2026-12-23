@@ -5,15 +5,19 @@
    Text pairs checked for ≥ 4.5:1 contrast in both themes.
    ───────────────────────────────────────────────────────────── */
 :root {
-  --paper: #f8f8f7;
-  --well: #efeeec;
-  --surface: #ffffff;
+  --paper: #f1f0ed;
+  --well: #e8e6e2;
+  --surface: #fbfaf8;
   --ink: #1a1a19;
   --ink-soft: #5e5d59;
-  --placeholder: #767571;
-  --line: #e7e6e3;
-  --line-strong: #d4d3cf;
-  --hover: #efeeec;
+  --placeholder: #6f6e6a;
+  --line: #dfddd8;
+  --line-strong: #cbc9c4;
+  --hover: #e8e6e2;
+  /* Frame (header + sidebars): a shade darker than the page, with its own hover. */
+  --chrome: #e9e7e3;
+  --chrome-hover: #dddbd6;
+  --chip-line: #bab8b2;
 
   --btn-bg: #1a1a19;
   --btn-bg-hover: #000000;
@@ -60,6 +64,9 @@
   --line: #2f2f2d;
   --line-strong: #41413e;
   --hover: #2c2c2a;
+  --chrome: #222220;
+  --chrome-hover: #30302d;
+  --chip-line: #4d4d49;
   --btn-bg: #ecebe8;
   --btn-bg-hover: #ffffff;
   --btn-text: #1b1b1a;
@@ -106,8 +113,8 @@ pre { background: var(--well); border-radius: var(--radius-sm); padding: 12px; o
 .site-header {
   position: sticky; top: 0; z-index: 40;
   /* solid: text scrolling underneath must not show through the menu */
-  background: var(--paper);
-  box-shadow: 0 1px 0 var(--line);
+  background: var(--chrome);
+  box-shadow: 0 1px 0 var(--line-strong);
 }
 .header-inner {
   max-width: 1240px; margin: 0 auto; min-height: var(--header-h);
@@ -189,7 +196,7 @@ button.nav-menu-button.active { color: var(--ink); font-weight: 600; }
 .chat-home { max-width: 820px; margin: 0 auto; padding: 0 var(--gutter); }
 .chat-home.empty { min-height: calc(100dvh - var(--header-h)); display: flex; align-items: center; }
 .chat-intro { width: 100%; padding: 6vh 0 12vh; display: flex; flex-direction: column; align-items: center; gap: 32px; }
-/* A little more room under the title (then the suggestions, then the input box). */
+/* A little more room under the title (then the input box, then the suggestions). */
 .chat-intro > .chat-title { margin-bottom: 20px; }
 .chat-title {
   font-family: var(--font-serif); font-weight: 400; text-align: center;
@@ -255,7 +262,7 @@ button.nav-menu-button.active { color: var(--ink); font-weight: 600; }
   font-weight: 450; font-size: 0.95rem;
 }
 .suggestion .icon { color: var(--ink-soft); }
-.suggestion:hover:not(:disabled) { background: var(--surface); border-color: var(--line-strong); }
+.suggestion:hover:not(:disabled) { background: var(--hover); border-color: var(--chip-line); }
 
 /* Conversation */
 /* A short conversation still fills the screen, so the composer always sits at the bottom
@@ -309,11 +316,12 @@ button.nav-menu-button.active { color: var(--ink); font-weight: 600; }
 .workspace-layout.with-sidebar { display: grid; grid-template-columns: 272px minmax(0, 1fr); min-height: calc(100dvh - var(--header-h)); }
 .workspace-layout.with-sidebar > .workspace { width: 100%; }
 .workspace-status { margin-top: 24px; }
-.meeting-sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0 10px; }
+/* Fixed head height, so the meeting and Settings sidebars line up (it once held a 30px button). */
+.meeting-sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0 10px; min-height: 30px; }
 .meeting-sidebar-head .chat-group-title { margin-bottom: 0; }
 .meeting-sidebar h3.chat-group-title {
   margin: 0 10px 6px; font-family: var(--font-sans); font-size: 0.75rem; font-weight: 600;
-  letter-spacing: 0.04em; color: var(--ink-soft);
+  letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-soft);
 }
 .chat-sidebar.meeting-sidebar button.mini { min-height: 30px; width: 30px; padding: 0; }
 .chat-sidebar.meeting-sidebar .chat-item-confirm button.mini { width: auto; padding: 0 10px; }
@@ -360,7 +368,6 @@ button.nav-menu-button.active { color: var(--ink); font-weight: 600; }
 .block-intro { display: flex; flex-direction: column; gap: 6px; }
 .block-intro p { font-size: 0.93rem; line-height: 1.55; color: var(--ink-soft); max-width: 75ch; }
 .block-body { min-width: 0; }
-.block-intro p.summary-gist { color: var(--ink); font-size: 1rem; }
 
 .stack { display: flex; flex-direction: column; gap: 20px; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 20px; }
@@ -449,8 +456,9 @@ button.link:hover:not(:disabled) { background: none; border-color: transparent; 
 .composer button.icon-btn:hover:not(:disabled), .composer button.icon-btn[aria-expanded="true"] { background: var(--hover); border-color: var(--line-strong); }
 .composer button.send-btn { border-radius: 50%; }
 .composer button.send-btn:disabled { background: var(--well); border-color: var(--well); color: var(--placeholder); opacity: 1; }
-.suggestions button.suggestion { background: transparent; color: var(--ink); border-color: var(--line-strong); border-radius: 999px; }
-.suggestions button.suggestion:hover:not(:disabled) { background: var(--surface); border-color: var(--line-strong); }
+/* Filled like a card with a firmer edge (same as the profile chip), so they stand off the page. */
+.suggestions button.suggestion { background: var(--surface); color: var(--ink); border-color: var(--chip-line); border-radius: 999px; }
+.suggestions button.suggestion:hover:not(:disabled) { background: var(--hover); border-color: var(--chip-line); }
 
 /* ── Status ─────────────────────────────────────────────────── */
 .status { margin: 16px 0 0; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--well); font-size: 0.92rem; color: var(--ink); overflow-wrap: anywhere; }
@@ -662,9 +670,11 @@ button.password-toggle:hover::after, button.password-toggle:focus-visible::after
 .header-actions button.user-chip[aria-expanded="true"] .nav-menu-chevron { transform: rotate(-90deg); }
 .header-actions button.user-chip {
   min-height: 40px; padding: 0 12px 0 4px; gap: 8px; border-radius: 999px;
-  background: transparent; border: 1px solid var(--line-strong); color: var(--ink); font-weight: 500;
+  /* Filled like a card so it stands out on the grey header. */
+  background: var(--surface); border: 1px solid var(--chip-line); color: var(--ink); font-weight: 500;
 }
-.header-actions button.user-chip:hover:not(:disabled) { background: var(--hover); border-color: var(--line-strong); }
+.header-actions button.user-chip:hover:not(:disabled),
+.header-actions button.user-chip[aria-expanded="true"] { background: var(--hover); border-color: var(--chip-line); }
 .user-initial {
   flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
   background: var(--ink); color: var(--paper); font-size: 0.8rem; font-weight: 600;
@@ -877,9 +887,11 @@ button.session-row:hover:not(:disabled) { background: var(--hover); color: var(-
   position: sticky; top: var(--header-h); align-self: start;
   height: calc(100dvh - var(--header-h)); overflow-y: auto; overscroll-behavior: contain;
   padding: 12px 10px 24px;
-  background: color-mix(in srgb, var(--well) 55%, var(--paper));
-  border-right: 1px solid var(--line);
+  background: var(--chrome);
+  border-right: 1px solid var(--line-strong);
 }
+/* Hover and the open item must still show on the darker frame. */
+.site-header, .chat-sidebar { --hover: var(--chrome-hover); }
 .chat-sidebar-inner { display: flex; flex-direction: column; }
 .chat-layout > .chat-home { width: 100%; }
 
@@ -890,9 +902,14 @@ button.session-row:hover:not(:disabled) { background: var(--hover); color: var(-
 .chat-sidebar button.new-chat-btn:hover:not(:disabled) { background: var(--hover); border-color: var(--line-strong); }
 
 .chat-group { margin-top: 14px; }
+/* Light theme only: sidebar titles (MEETINGS, SETTINGS, YESTERDAY, …) in dark grey, between the grey items and the
+   black selected item; dark keeps the soft grey. */
+:root:not([data-theme="dark"]) .chat-sidebar .chat-group-title { color: #3d3c39; }
+/* Chat only: a thin line between date groups (Today / Yesterday / Older), not above the first. */
+.chat-sidebar:not(.meeting-sidebar) .chat-group + .chat-group { border-top: 1px solid var(--line-strong); padding-top: 14px; }
 .chat-sidebar h2.chat-group-title {
-  margin: 0 10px 6px; font-family: var(--font-sans); font-size: 0.75rem; font-weight: 600;
-  letter-spacing: 0.04em; color: var(--ink-soft);
+  margin: 0 10px 6px; font-family: var(--font-sans); font-size: 0.8125rem; /* 13px */ font-weight: 600;
+  letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-soft);
 }
 .chat-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
 .chat-item { display: flex; align-items: center; border-radius: 10px; transition: background var(--t-fast) ease; }
@@ -916,7 +933,7 @@ button.session-row:hover:not(:disabled) { background: var(--hover); color: var(-
 .chat-item:hover button.chat-item-delete,
 .chat-item:focus-within button.chat-item-delete,
 .chat-item.active button.chat-item-delete { opacity: 1; }
-.chat-sidebar button.chat-item-delete:hover:not(:disabled) { background: var(--line); border: 0; color: var(--danger); }
+.chat-sidebar button.chat-item-delete:hover:not(:disabled) { background: var(--line-strong); border: 0; color: var(--danger); }
 @media (hover: none) { .chat-sidebar button.chat-item-delete { opacity: 1; } }
 
 .chat-item-confirm { flex: 1; display: flex; align-items: center; gap: 4px; padding: 4px 4px 4px 10px; font-size: 0.88rem; }
@@ -992,7 +1009,8 @@ button.stopping-btn:disabled { opacity: 1; cursor: progress; color: var(--ink-so
 .channel-list .row-menu-list button.nav-menu-item { min-height: 38px; padding: 0 12px; font-size: 0.92rem; }
 
 /* Success toast: a small pill at the top centre, under the header. It floats over the page, so
-   nothing moves; it slides down, stays 3 seconds and fades out (Status.tsx). */
+   nothing moves; it slides down, stays 3 seconds, then rises and fades out (Status.tsx).
+   The exit is its own animation: the entry animation's end state would override a transition. */
 .toast-host {
   position: fixed; top: calc(var(--header-h) + 12px); left: 50%; transform: translateX(-50%); z-index: 200;
   display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none;
@@ -1003,9 +1021,15 @@ button.stopping-btn:disabled { opacity: 1; cursor: progress; color: var(--ink-so
   background: var(--surface); color: var(--ink); font-size: 0.92rem; line-height: 1.35;
   border: 1px solid var(--line); border-radius: 999px; box-shadow: var(--shadow-pop);
   animation: toast-in 220ms var(--ease) both;
-  transition: opacity 250ms ease, transform 250ms ease;
 }
-.toast.leaving { opacity: 0; transform: translateY(-6px); }
+.toast.leaving { animation: toast-out 320ms var(--ease) both; }
 .toast-icon { flex: none; color: var(--ok); }
+.toast-icon-info { color: var(--ink-soft); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .toast { animation: none; transition: opacity 250ms ease; } .toast.leaving { transform: none; } }
+@keyframes toast-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-14px); } }
+@media (prefers-reduced-motion: reduce) {
+  .toast { animation: toast-fade-in 200ms ease both; }
+  .toast.leaving { animation: toast-fade-out 320ms ease both; }
+}
+@keyframes toast-fade-in { from { opacity: 0; } }
+@keyframes toast-fade-out { to { opacity: 0; } }

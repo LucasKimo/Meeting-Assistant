@@ -42,7 +42,7 @@ const darkQuery = () => window.matchMedia("(prefers-color-scheme: dark)");
 export function applyTheme(pref: ThemePref = getTheme()) {
   const dark = pref === "dark" || (pref === "system" && darkQuery().matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#1b1b1a" : "#f8f8f7");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#1b1b1a" : "#f1f0ed");
 }
 
 export function setTheme(pref: ThemePref) {

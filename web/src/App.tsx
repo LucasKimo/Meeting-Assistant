@@ -4,7 +4,7 @@ import { BrandMark, Icon } from "./components/Icon";
 import { MeetingSidebar } from "./components/MeetingSidebar";
 import { NavMenu } from "./components/NavMenu";
 import { UserMenu } from "./components/UserMenu";
-import { Status, fail, info, ok, type StatusMsg } from "./components/Status";
+import { Status, fail, ok, type StatusMsg } from "./components/Status";
 import { AnalyzePage } from "./pages/AnalyzePage";
 import { ChatPage } from "./pages/ChatPage";
 import { ListPage } from "./pages/ListPage";
@@ -290,15 +290,6 @@ export default function App() {
                 setDraftNew(false);
                 setStatus(null);
               }}
-              onRefresh={() => refresh()}
-              onConfirmDelete={() =>
-                setStatus(
-                  info(
-                    "The transcript, voice enrollments, recordings and this meeting's chatbot history will be deleted for good.",
-                  ),
-                )
-              }
-              onCancelDelete={() => setStatus(info("Delete cancelled."))}
               onDelete={doDelete}
             />
           )}
@@ -315,12 +306,15 @@ export default function App() {
 
           {PAGES.map(({ id }) => (
             <div key={id} className="panel" hidden={route !== id}>
-              <div className="section-head">
-                <h1 id={`title-${id}`} className="section-title" tabIndex={-1}>
-                  {id === "settings" ? settingsInfo.label : id === "setup" ? setupTitle : titles[id]}
-                </h1>
-                <p className="section-blurb">{id === "settings" ? settingsInfo.desc : blurbs[id]}</p>
-              </div>
+              {/* Summary draws its own heading: the chosen meeting's name and gist. */}
+              {id !== "analyze" && (
+                <div className="section-head">
+                  <h1 id={`title-${id}`} className="section-title" tabIndex={-1}>
+                    {id === "settings" ? settingsInfo.label : id === "setup" ? setupTitle : titles[id]}
+                  </h1>
+                  <p className="section-blurb">{id === "settings" ? settingsInfo.desc : blurbs[id]}</p>
+                </div>
+              )}
               {id === "setup" && (
                 <SetupPage
                   meetingId={draftNew ? null : selectedId}

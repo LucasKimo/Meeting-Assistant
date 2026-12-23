@@ -120,27 +120,22 @@ export function AnalyzePage({ meetingId, rev, onUpdated, onMeetingSaved, onOpenS
     }
   }
 
-  // Card head: the meeting itself (when / which series, its name, the gist of the summary).
+  // Page heading: the chosen meeting's name, with the one-line gist of its summary under it.
   const current = meeting && meeting.id === meetingId ? meeting : null;
-  const headLabel = current
-    ? [
-        current.created_at?.slice(0, 16),
-        current.series ? `${current.series.name} · Session ${current.series.session_no}` : "One-off meeting",
-      ]
-        .filter(Boolean)
-        .join(" · ")
-    : "Meeting summary";
   const headTitle = current ? current.title : meetingId == null ? "No meeting chosen" : "Loading…";
   const gist = current?.summary ? current.headline || null : null;
 
   const analyzed = Boolean(meeting && (meeting.summary || meeting.decisions?.length || meeting.action_items?.length));
 
   return (
-    <Section
-      label={headLabel}
-      title={headTitle}
-      intro={gist ? <p className="summary-gist">{gist}</p> : undefined}
-    >
+    <>
+      <div className="section-head">
+        <h1 id="title-analyze" className="section-title" tabIndex={-1}>
+          {headTitle}
+        </h1>
+        {gist && <p className="section-blurb">{gist}</p>}
+      </div>
+      <Section>
       <div className="row">
         {analyzed ? (
           <>
@@ -261,6 +256,7 @@ export function AnalyzePage({ meetingId, rev, onUpdated, onMeetingSaved, onOpenS
           )}
         </>
       ) : null}
-    </Section>
+      </Section>
+    </>
   );
 }
