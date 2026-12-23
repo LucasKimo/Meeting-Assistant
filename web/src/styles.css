@@ -189,6 +189,8 @@ button.nav-menu-button.active { color: var(--ink); font-weight: 600; }
 .chat-home { max-width: 820px; margin: 0 auto; padding: 0 var(--gutter); }
 .chat-home.empty { min-height: calc(100dvh - var(--header-h)); display: flex; align-items: center; }
 .chat-intro { width: 100%; padding: 6vh 0 12vh; display: flex; flex-direction: column; align-items: center; gap: 32px; }
+/* A little more room under the title (then the suggestions, then the input box). */
+.chat-intro > .chat-title { margin-bottom: 20px; }
 .chat-title {
   font-family: var(--font-serif); font-weight: 400; text-align: center;
   font-size: clamp(2.2rem, 5vw, 3.4rem); line-height: 1.1; letter-spacing: -0.02em;
@@ -689,6 +691,7 @@ button.link-btn:hover:not(:disabled) { background: none; border: 0; color: var(-
 .channel-actions { margin-left: auto; display: inline-flex; gap: 8px; }
 .channel-list { list-style: none; padding: 0; margin: 14px 0; border-top: 1px solid var(--line); }
 .channel-list li { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.channel-list .channel-desc { font-size: 0.9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
 .channel-list button { min-height: 36px; padding: 0 12px; font-size: 0.85rem; }
 /* Settings ▸ Email: a row being edited in place (name · email · Save/Cancel). */
 .channel-list li.recipient-edit input { flex: 1 1 180px; min-width: 0; min-height: 36px; }
@@ -755,6 +758,8 @@ button.link-btn:hover:not(:disabled) { background: none; border: 0; color: var(-
   border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--hover); }
 .list-selectbar-actions { margin-left: auto; display: inline-flex; gap: 8px; }
 .list-count { margin: 0 0 8px; }
+/* Settings ▸ Slack / Email: search box above the list. */
+.settings-search { display: flex; margin: 0 0 12px; }
 /* Above the "Archive" heading: a little more room before the heading starts. */
 .block > .list-toolbar { margin-bottom: 20px; }
 /* In Select mode a checkbox sits left of each row; the row border moves to the whole line. */
@@ -822,6 +827,7 @@ button.session-row:hover:not(:disabled) { background: var(--hover); color: var(-
 }
 @media (max-width: 640px) {
   .chat-intro { gap: 24px; padding-top: 3vh; }
+  .chat-intro > .chat-title { margin-bottom: 12px; }
   .suggestions { justify-content: flex-start; }
   .scope select { max-width: 160px; }
   .transcript li { flex-wrap: wrap; gap: 2px 12px; }
@@ -976,3 +982,30 @@ button.stopping-btn:disabled { opacity: 1; cursor: progress; color: var(--ink-so
   .summary-editor-row.action-row { flex-wrap: wrap; }
   .summary-editor-row.action-row .action-task { flex-basis: 100%; order: -1; }
 }
+
+/* "…" row menu (Settings ▸ Slack / Email): a small button that opens Edit · Remove. */
+.row-menu { position: relative; display: inline-flex; }
+.channel-list button.row-menu-button { min-height: 32px; width: 32px; padding: 0; color: var(--ink-soft); }
+.channel-list button.row-menu-button:hover:not(:disabled),
+.channel-list button.row-menu-button[aria-expanded="true"] { color: var(--ink); background: var(--hover); }
+.nav-menu-list.row-menu-list { min-width: 160px; }
+.channel-list .row-menu-list button.nav-menu-item { min-height: 38px; padding: 0 12px; font-size: 0.92rem; }
+
+/* Success toast: a small pill at the top centre, under the header. It floats over the page, so
+   nothing moves; it slides down, stays 3 seconds and fades out (Status.tsx). */
+.toast-host {
+  position: fixed; top: calc(var(--header-h) + 12px); left: 50%; transform: translateX(-50%); z-index: 200;
+  display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none;
+  width: max-content; max-width: calc(100vw - 32px);
+}
+.toast {
+  display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px 9px 12px;
+  background: var(--surface); color: var(--ink); font-size: 0.92rem; line-height: 1.35;
+  border: 1px solid var(--line); border-radius: 999px; box-shadow: var(--shadow-pop);
+  animation: toast-in 220ms var(--ease) both;
+  transition: opacity 250ms ease, transform 250ms ease;
+}
+.toast.leaving { opacity: 0; transform: translateY(-6px); }
+.toast-icon { flex: none; color: var(--ok); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; transition: opacity 250ms ease; } .toast.leaving { transform: none; } }

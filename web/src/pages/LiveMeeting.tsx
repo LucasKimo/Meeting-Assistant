@@ -329,7 +329,7 @@ export function LiveMeeting({ meetingId, meeting, ready, transcript, onTranscrip
         showInterim(null);
       }
       await queueRef.current;
-      setStatus(ok("Recording stopped. Press “End meeting and create notes” when you are done."));
+      setStatus(info("Recording stopped. Press “End meeting and create notes” when you are done."));
     } finally {
       setRecording(false);
       setStopping(false);

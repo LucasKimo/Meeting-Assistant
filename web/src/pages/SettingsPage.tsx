@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { ListSearch, matchesQuery } from "../components/ListSearch";
+import { RowMenu } from "../components/RowMenu";
 import { api, errorMessage } from "../api";
 import { ClearablePassword } from "../components/ClearablePassword";
 import { Icon, type IconName } from "../components/Icon";
@@ -455,6 +457,7 @@ const EMAIL_RE = /^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/;
 
 function EmailSettings({ onUpdated }: { onUpdated: () => void }) {
   const [recipients, setRecipients] = useState<EmailRecipient[]>([]);
+  const [query, setQuery] = useState("");
   const [configured, setConfigured] = useState(true);
   const [sender, setSender] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -580,6 +583,11 @@ function EmailSettings({ onUpdated }: { onUpdated: () => void }) {
     }
   }
 
+  // Search: name and email. The row being edited stays visible.
+  const shownRecipients = recipients.filter(
+    (r) => r.id === editId || matchesQuery(query, r.name, r.address),
+  );
+
   return (
     <Section>
       <div className="settings-subhead-row">
@@ -665,8 +673,26 @@ function EmailSettings({ onUpdated }: { onUpdated: () => void }) {
         </p>
       )}
       {recipients.length > 0 && (
+        <div className="settings-search">
+          <ListSearch
+            value={query}
+            onChange={setQuery}
+            placeholder={"Search name or email"}
+            label={"Search the address book"}
+          />
+        </div>
+      )}
+      {recipients.length > 0 && shownRecipients.length === 0 && (
+        <p className="muted">
+          {"No address matches. "}
+          <button className="link-btn" onClick={() => setQuery("")}>
+            {"Clear search"}
+          </button>
+        </p>
+      )}
+      {shownRecipients.length > 0 && (
         <ul className="channel-list">
-          {recipients.map((r) =>
+          {shownRecipients.map((r) =>
             editId === r.id ? (
               // Edit in place: Enter saves, Escape cancels.
               <li key={r.id} className="recipient-edit">
@@ -735,15 +761,22 @@ function EmailSettings({ onUpdated }: { onUpdated: () => void }) {
                   </span>
                 ) : (
                   <span className="channel-actions">
-                    <button className="secondary" onClick={() => startEdit(r)}>
-                      {"Edit"}
-                    </button>
-                    <button
-                      className="danger-outline"
-                      onClick={() => setConfirmId(r.id)}
-                    >
-                      {"Remove"}
-                    </button>
+                    <RowMenu
+                      label={`Actions for ${r.name || r.address}`}
+                      items={[
+                        {
+                          label: "Edit",
+                          icon: "edit",
+                          onSelect: () => startEdit(r),
+                        },
+                        {
+                          label: "Remove",
+                          icon: "trash",
+                          danger: true,
+                          onSelect: () => setConfirmId(r.id),
+                        },
+                      ]}
+                    />
                   </span>
                 )}
               </li>
@@ -759,12 +792,20 @@ function EmailSettings({ onUpdated }: { onUpdated: () => void }) {
 
 function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
   const [channels, setChannels] = useState<SlackChannel[]>([]);
+  const [query, setQuery] = useState("");
   const [editable, setEditable] = useState(false);
   // Teams is off unless the server turns it on (TEAMS_ENABLED); then the form also takes Teams URLs.
   const [teams, setTeams] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
+  const [description, setDescription] = useState("");
+  // Edit in place: name and description only (the webhook URL stays).
+  const [editId, setEditId] = useState<number | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editNameMissing, setEditNameMissing] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [status, setStatus] = useState<StatusMsg | null>(null);
   const [saving, setSaving] = useState(false);
@@ -807,9 +848,14 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
     }
     setSaving(true);
     try {
-      const created = await api.addSlackChannel(cleanName, cleanUrl);
+      const created = await api.addSlackChannel(
+        cleanName,
+        cleanUrl,
+        description.trim(),
+      );
       rememberChannel(created);
       setName("");
+      setDescription("");
       setUrl("");
       setAdding(false);
       await load();
@@ -839,6 +885,58 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
       setStatus(fail(`Could not remove the channel: ${errorMessage(err)}`));
     }
   }
+
+  function startEdit(c: SlackChannel) {
+    if (c.id == null) return;
+    setConfirmId(null);
+    setAdding(false);
+    setEditId(c.id);
+    setEditName(c.name);
+    setEditDescription(c.description ?? "");
+    setEditNameMissing(false);
+  }
+
+  function cancelEdit() {
+    setEditId(null);
+    setEditNameMissing(false);
+  }
+
+  async function saveEdit(c: SlackChannel) {
+    if (c.id == null) return;
+    const cleanName = editName.trim().replace(/^#/, "").trim();
+    const cleanDescription = editDescription.trim().replace(/\s+/g, " ");
+    if (!cleanName) {
+      setEditNameMissing(true);
+      return setStatus(fail("Enter a channel name."));
+    }
+    setEditNameMissing(false);
+    // Nothing changed: just close the row.
+    if (cleanName === c.name && cleanDescription === (c.description ?? ""))
+      return cancelEdit();
+    setEditSaving(true);
+    try {
+      const updated = await api.updateSlackChannel(
+        c.id,
+        cleanName,
+        cleanDescription,
+      );
+      setEditId(null);
+      await load();
+      onUpdated();
+      setStatus(ok(`Saved #${updated.name}.`));
+    } catch (err) {
+      setStatus(fail(`Could not save the channel: ${errorMessage(err)}`));
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  // Search: channel name, description and kind (the webhook address is hidden, so it is not searched).
+  const shownChannels = channels.filter(
+    (c) =>
+      (c.id != null && c.id === editId) ||
+      matchesQuery(query, c.name, c.description, c.kind),
+  );
 
   return (
     <Section>
@@ -878,6 +976,18 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
             />
           </label>
           <label>
+            {"Channel description (optional)"}
+            <input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={"e.g. Daily updates for the dev team"}
+              maxLength={200}
+              autoComplete="off"
+              data-1p-ignore
+              data-lpignore="true"
+            />
+          </label>
+          <label>
             {"Webhook URL"}
             {/* A plain text field drawn as dots (.masked-input), not type="password": a password field
                 makes the browser treat this form as a login and fill in the saved username/password. */}
@@ -910,6 +1020,7 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
                 // Closing clears the draft (the URL is a secret) and any message.
                 setAdding(false);
                 setName("");
+                setDescription("");
                 setUrl("");
                 setStatus(null);
               }}
@@ -949,42 +1060,122 @@ function MessageChannels({ onUpdated }: { onUpdated: () => void }) {
         </p>
       )}
       {channels.length > 0 && (
+        <div className="settings-search">
+          <ListSearch
+            value={query}
+            onChange={setQuery}
+            placeholder={"Search channels"}
+            label={"Search channels"}
+          />
+        </div>
+      )}
+      {channels.length > 0 && shownChannels.length === 0 && (
+        <p className="muted">
+          {"No channel matches. "}
+          <button className="link-btn" onClick={() => setQuery("")}>
+            {"Clear search"}
+          </button>
+        </p>
+      )}
+      {shownChannels.length > 0 && (
         <ul className="channel-list">
-          {channels.map((c) => (
-            <li key={c.id ?? "default"}>
-              <strong>{c.default ? c.name : `#${c.name}`}</strong>
-              {teams && (
-                <span className="badge channel-kind">{channelKind(c)}</span>
-              )}
-              <code className="muted">{c.masked}</code>
-              {c.default ? (
-                <span className="muted small">
-                  {"From .env (SLACK_WEBHOOK_URL) — change it there"}
-                </span>
-              ) : !editable ? null : confirmId === c.id ? (
+          {shownChannels.map((c) =>
+            c.id != null && editId === c.id ? (
+              // Edit in place: Enter saves, Escape cancels. The webhook URL is not changed here.
+              <li key={c.id} className="recipient-edit">
+                <input
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveEdit(c);
+                    if (e.key === "Escape") cancelEdit();
+                  }}
+                  placeholder={"Channel name"}
+                  aria-label={"Channel name"}
+                  maxLength={50}
+                  autoComplete="off"
+                  autoFocus
+                  data-1p-ignore
+                  data-lpignore="true"
+                  aria-invalid={
+                    editNameMissing && !editName.trim() ? true : undefined
+                  }
+                />
+                <input
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveEdit(c);
+                    if (e.key === "Escape") cancelEdit();
+                  }}
+                  placeholder={"Description (optional)"}
+                  aria-label={"Channel description"}
+                  maxLength={200}
+                  autoComplete="off"
+                  data-1p-ignore
+                  data-lpignore="true"
+                />
                 <span className="channel-actions">
-                  <button className="danger" onClick={() => remove(c)}>
-                    {"Yes, remove"}
+                  <button onClick={() => saveEdit(c)} disabled={editSaving}>
+                    {"Save"}
                   </button>
                   <button
-                    className="secondary"
-                    onClick={() => setConfirmId(null)}
+                    className="ghost"
+                    onClick={cancelEdit}
+                    disabled={editSaving}
                   >
                     {"Cancel"}
                   </button>
                 </span>
-              ) : (
-                <span className="channel-actions">
-                  <button
-                    className="danger-outline"
-                    onClick={() => setConfirmId(c.id)}
-                  >
-                    {"Remove"}
-                  </button>
-                </span>
-              )}
-            </li>
-          ))}
+              </li>
+            ) : (
+              <li key={c.id ?? "default"}>
+                <strong>{c.default ? c.name : `#${c.name}`}</strong>
+                {c.description && (
+                  <span className="muted channel-desc">{c.description}</span>
+                )}
+                {teams && (
+                  <span className="badge channel-kind">{channelKind(c)}</span>
+                )}
+                {c.default ? (
+                  <span className="muted small">
+                    {"From .env (SLACK_WEBHOOK_URL) — change it there"}
+                  </span>
+                ) : !editable ? null : confirmId === c.id ? (
+                  <span className="channel-actions">
+                    <button className="danger" onClick={() => remove(c)}>
+                      {"Yes, remove"}
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() => setConfirmId(null)}
+                    >
+                      {"Cancel"}
+                    </button>
+                  </span>
+                ) : (
+                  <span className="channel-actions">
+                    <RowMenu
+                      label={`Actions for #${c.name}`}
+                      items={[
+                        {
+                          label: "Edit",
+                          icon: "edit",
+                          onSelect: () => startEdit(c),
+                        },
+                        {
+                          label: "Remove",
+                          icon: "trash",
+                          danger: true,
+                          onSelect: () => setConfirmId(c.id),
+                        },
+                      ]}
+                    />
+                  </span>
+                )}
+              </li>
+            ),
+          )}
         </ul>
       )}
 

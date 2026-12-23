@@ -98,6 +98,50 @@ class ChannelOwner(unittest.TestCase):
         res = self.alice.post("/api/v1/slack/channels", json={"name": "dev", "webhook_url": SLACK_B}, headers=CSRF)
         self.assertEqual(res.status_code, 409)
 
+    def test_description_saved_and_listed(self):
+        res = self.alice.post(
+            "/api/v1/slack/channels",
+            json={"name": "dev", "description": "  Daily   updates ", "webhook_url": SLACK_A},
+            headers=CSRF,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["description"], "Daily updates")
+        self.add(self.alice, "general", SLACK_B)  # no description
+        listed = {c["name"]: c["description"] for c in self.alice.get("/api/v1/slack/channels").json()["channels"]}
+        self.assertEqual(listed, {"dev": "Daily updates", "general": ""})
+        long = self.alice.post(
+            "/api/v1/slack/channels", json={"name": "x", "description": "a" * 201, "webhook_url": SLACK_A}, headers=CSRF
+        )
+        self.assertEqual(long.status_code, 422)
+
+    def test_edit_name_and_description(self):
+        cid = self.add(self.alice, "dev", SLACK_A)
+        self.add(self.alice, "general", SLACK_B)
+        url = f"/api/v1/slack/channels/{cid}"
+        res = self.alice.put(url, json={"name": " #team-dev ", "description": " New   desc "}, headers=CSRF)
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual((res.json()["name"], res.json()["description"]), ("team-dev", "New desc"))
+        stored = db.get_slack_channel(cid, self.alice_id)
+        self.assertEqual(stored["webhook_url"], SLACK_A)  # the webhook URL is not changed
+        # same name as another of my channels -> 409, empty name -> 400
+        self.assertEqual(self.alice.put(url, json={"name": "general"}, headers=CSRF).status_code, 409)
+        self.assertEqual(self.alice.put(url, json={"name": "  #  "}, headers=CSRF).status_code, 400)
+        # someone else's channel -> 404
+        self.assertEqual(self.bob.put(url, json={"name": "mine"}, headers=CSRF).status_code, 404)
+
+    def test_old_table_gets_description_column(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, is_site_admin INTEGER)")
+        conn.execute(
+            "CREATE TABLE slack_channels (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER, name TEXT NOT NULL, "
+            "webhook_url TEXT NOT NULL, created_at TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'slack', UNIQUE(owner_id, name))"
+        )
+        conn.execute("INSERT INTO slack_channels (owner_id, name, webhook_url, created_at) VALUES (1, 'old', 'u', 't')")
+        db._init_channels(conn)
+        db._init_channels(conn)  # running again changes nothing
+        self.assertEqual(conn.execute("SELECT name, description FROM slack_channels").fetchall(), [("old", "")])
+
     def test_default_channel_is_admin_only(self):
         with mock.patch.object(config, "SLACK_WEBHOOK_URL", DEFAULT):
             self.assertTrue(any(c["default"] for c in self.admin.get("/api/v1/slack/channels").json()["channels"]))

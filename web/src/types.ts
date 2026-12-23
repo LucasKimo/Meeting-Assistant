@@ -310,6 +310,8 @@ export interface AuthUser {
 export interface SlackChannel {
   id: number | null; // null = default channel from .env (always Slack)
   name: string;
+  /** Optional, shown beside the name. "" when none. */
+  description: string;
   kind: "slack" | "teams";
   masked: string;
   created_at: string | null;

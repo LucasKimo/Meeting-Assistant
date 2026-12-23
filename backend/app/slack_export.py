@@ -205,6 +205,7 @@ def _public(channel: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": channel["id"],
         "name": channel["name"],
+        "description": channel.get("description") or "",
         "kind": kind,
         "masked": masker(channel["webhook_url"]),
         "created_at": channel.get("created_at"),
@@ -219,6 +220,7 @@ def _default_channel() -> dict[str, Any] | None:
     return {
         "id": None,
         "name": tr("기본 채널 (.env)", "Default channel (.env)"),
+        "description": "",
         "kind": "slack",
         "masked": mask_webhook(url),
         "created_at": None,
@@ -238,13 +240,24 @@ def list_channels(owner_id: int, is_admin: bool) -> list[dict[str, Any]]:
     return ([default] if default else []) + items
 
 
+def update_channel(channel_id: int, owner_id: int, name: str, description: str = "") -> dict[str, Any] | None:
+    """자기 채널의 이름·설명만 바꿉니다. 남의 채널이거나 없으면 None."""
+    cleaned_name = name.strip().lstrip("#").strip()
+    if not cleaned_name:
+        raise ValueError(tr("채널 이름을 입력하세요.", "Enter a channel name."))
+    cleaned_description = " ".join((description or "").split())[:200]
+    updated = db.update_slack_channel(channel_id, owner_id, cleaned_name, cleaned_description)
+    return _public(updated) if updated else None
+
+
 def delete_channel(channel_id: int, owner_id: int) -> bool:
     """자기 채널만 지웁니다. 남의 채널이면 없는 것과 같이 False."""
     return db.delete_slack_channel(channel_id, owner_id)
 
 
-def add_channel(name: str, webhook_url: str, owner_id: int) -> dict[str, Any]:
+def add_channel(name: str, webhook_url: str, owner_id: int, description: str = "") -> dict[str, Any]:
     cleaned_name = name.strip().lstrip("#").strip()
+    cleaned_description = " ".join((description or "").split())[:200]
     if not cleaned_name:
         raise ValueError(tr("채널 이름을 입력하세요.", "Enter a channel name."))
     cleaned_url = (webhook_url or "").strip()
@@ -270,7 +283,7 @@ def add_channel(name: str, webhook_url: str, owner_id: int) -> dict[str, Any]:
                 "Use https://hooks.slack.com/services/... or the URL copied from Teams Workflows.",
             )
         )
-    return _public(db.add_slack_channel(cleaned_name, cleaned_url, owner_id, kind))
+    return _public(db.add_slack_channel(cleaned_name, cleaned_url, owner_id, kind, cleaned_description))
 
 
 def _resolve(channel_id: int | None, owner_id: int, is_admin: bool) -> tuple[str, str, str]:

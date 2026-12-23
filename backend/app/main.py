@@ -13,7 +13,7 @@ CORS는 웹 화면(다른 포트)의 브라우저 요청을 받기 위한 허용
   POST /api/v1/meetings/analyze      LangGraph 요약·결정·액션
   POST /api/v1/chat                  검색 후 LLM 답변 (기본: OpenAI)
   POST /api/v1/meetings/{id}/slack   슬랙/Teams 채널로 보내기 (body.channel_id로 채널 선택)
-  GET/POST/DELETE /api/v1/slack/channels  웹에서 등록한 슬랙·Teams 채널 (주소는 가려서 응답, kind로 구분)
+  GET/POST/PUT/DELETE /api/v1/slack/channels  웹에서 등록한 슬랙·Teams 채널 (주소는 가려서 응답, kind로 구분, PUT은 이름·설명만)
   POST /api/v1/slack/message         직접 쓴 메시지를 채널로 보내기
   POST /api/v1/meetings/{id}/email   회의 요약을 이메일 한 통으로 (body.recipient_ids / addresses, backend/app/email_export.py)
   GET/POST/PUT/DELETE /api/v1/email/recipients  내 메일 주소록(추가·수정·삭제) + 메일 설정 상태
@@ -71,6 +71,7 @@ from shared.schemas import (  # noqa: E402
     MeetingUpdate,
     SeriesCreate,
     SlackChannelCreate,
+    SlackChannelUpdate,
     SlackMessageRequest,
     SlackSendRequest,
     SpeakerRename,
@@ -659,10 +660,25 @@ def add_slack_channel(payload: SlackChannelCreate, request: Request):
     _require_slack_editing()
     owner_id, _ = _owner(request)
     try:
-        return slack_export.add_channel(payload.name, payload.webhook_url, owner_id)
+        return slack_export.add_channel(payload.name, payload.webhook_url, owner_id, payload.description)
     except ValueError as exc:
         status = 409 if isinstance(exc, db.DuplicateChannelError) else 400
         raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+@app.put("/api/v1/slack/channels/{channel_id}")
+def edit_slack_channel(channel_id: int, payload: SlackChannelUpdate, request: Request):
+    _require_slack_editing()
+    owner_id, _ = _owner(request)
+    try:
+        updated = slack_export.update_channel(channel_id, owner_id, payload.name, payload.description)
+    except ValueError as exc:
+        status = 409 if isinstance(exc, db.DuplicateChannelError) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    # 남의 채널 id도 "없음"(404)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Channel not found")
+    return updated
 
 
 @app.delete("/api/v1/slack/channels/{channel_id}")

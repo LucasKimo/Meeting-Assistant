@@ -163,8 +163,13 @@ export const api = {
       json("POST", { text, channel_id: channelId }),
     ),
   listSlackChannels: () => request<SlackChannelList>("/api/v1/slack/channels"),
-  addSlackChannel: (name: string, webhookUrl: string) =>
-    request<SlackChannel>("/api/v1/slack/channels", json("POST", { name, webhook_url: webhookUrl })),
+  addSlackChannel: (name: string, webhookUrl: string, description = "") =>
+    request<SlackChannel>(
+      "/api/v1/slack/channels",
+      json("POST", { name, description, webhook_url: webhookUrl }),
+    ),
+  updateSlackChannel: (id: number, name: string, description: string) =>
+    request<SlackChannel>(`/api/v1/slack/channels/${id}`, json("PUT", { name, description })),
   deleteSlackChannel: (id: number) =>
     request<{ deleted: boolean; id: number }>(`/api/v1/slack/channels/${id}`, { method: "DELETE" }),
 

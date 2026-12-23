@@ -279,6 +279,7 @@ _CHANNELS_SQL = """
         webhook_url TEXT NOT NULL,
         created_at TEXT NOT NULL,
         kind TEXT NOT NULL DEFAULT 'slack',
+        description TEXT NOT NULL DEFAULT '',
         UNIQUE(owner_id, name)
     )
 """
@@ -297,19 +298,22 @@ def _init_channels(conn: sqlite3.Connection) -> None:
     if not cols:
         conn.execute(_CHANNELS_SQL.format(name="slack_channels"))
         return
-    if "owner_id" in cols:
-        return
-    kind = "kind" if "kind" in cols else "'slack'"
-    conn.execute(_CHANNELS_SQL.format(name="slack_channels_new"))
-    conn.execute(
-        f"""
-        INSERT INTO slack_channels_new (id, owner_id, name, webhook_url, created_at, kind)
-        SELECT id, (SELECT MIN(id) FROM users WHERE is_site_admin = 1), name, webhook_url, created_at, {kind}
-        FROM slack_channels
-        """
-    )
-    conn.execute("DROP TABLE slack_channels")
-    conn.execute("ALTER TABLE slack_channels_new RENAME TO slack_channels")
+    if "owner_id" not in cols:
+        kind = "kind" if "kind" in cols else "'slack'"
+        conn.execute(_CHANNELS_SQL.format(name="slack_channels_new"))
+        conn.execute(
+            f"""
+            INSERT INTO slack_channels_new (id, owner_id, name, webhook_url, created_at, kind)
+            SELECT id, (SELECT MIN(id) FROM users WHERE is_site_admin = 1), name, webhook_url, created_at, {kind}
+            FROM slack_channels
+            """
+        )
+        conn.execute("DROP TABLE slack_channels")
+        conn.execute("ALTER TABLE slack_channels_new RENAME TO slack_channels")
+    # 채널 설명(2026-12-23). 그 전 표에는 이 칸이 없어서 붙입니다(기존 채널은 빈 설명).
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(slack_channels)")}
+    if "description" not in cols:
+        conn.execute("ALTER TABLE slack_channels ADD COLUMN description TEXT NOT NULL DEFAULT ''")
 
 
 
@@ -1019,7 +1023,7 @@ def list_chat_messages(session_id: str, owner_id: int, limit: int = 50) -> list[
 
 
 # 모든 함수가 owner_id를 받아 그 사람의 채널만 다룹니다. 남의 채널 id를 넣으면 "없음"과 똑같이 동작합니다.
-_CHANNEL_COLS = "id, owner_id, name, webhook_url, created_at, kind"
+_CHANNEL_COLS = "id, owner_id, name, webhook_url, created_at, kind, description"
 
 
 def list_slack_channels(owner_id: int) -> list[dict[str, Any]]:
@@ -1043,14 +1047,17 @@ class DuplicateChannelError(ValueError):
     """같은 사람에게 같은 이름의 채널이 이미 있을 때 (API는 409)."""
 
 
-def add_slack_channel(name: str, webhook_url: str, owner_id: int, kind: str = "slack") -> dict[str, Any]:
+def add_slack_channel(
+    name: str, webhook_url: str, owner_id: int, kind: str = "slack", description: str = ""
+) -> dict[str, Any]:
     """같은 사람에게 같은 이름이 있으면 DuplicateChannelError(다른 사람과는 겹쳐도 됨).
     주소 형식·kind 판별은 호출하는 쪽(slack_export)이 합니다."""
     try:
         with connect() as conn:
             cur = conn.execute(
-                "INSERT INTO slack_channels (owner_id, name, webhook_url, created_at, kind) VALUES (?, ?, ?, ?, ?)",
-                (owner_id, name, webhook_url, now_kst(), kind),
+                "INSERT INTO slack_channels (owner_id, name, webhook_url, created_at, kind, description) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (owner_id, name, webhook_url, now_kst(), kind, description),
             )
             channel_id = int(cur.lastrowid)
     except sqlite3.IntegrityError as exc:
@@ -1060,6 +1067,26 @@ def add_slack_channel(name: str, webhook_url: str, owner_id: int, kind: str = "s
     channel = get_slack_channel(channel_id, owner_id)
     assert channel is not None
     return channel
+
+
+def update_slack_channel(
+    channel_id: int, owner_id: int, name: str, description: str
+) -> Optional[dict[str, Any]]:
+    """이름·설명 바꾸기(웹훅 주소는 그대로). 남의 것이거나 없으면 None.
+    같은 사람의 다른 채널과 이름이 겹치면 DuplicateChannelError."""
+    try:
+        with connect() as conn:
+            cur = conn.execute(
+                "UPDATE slack_channels SET name = ?, description = ? WHERE id = ? AND owner_id = ?",
+                (name, description, channel_id, owner_id),
+            )
+            if cur.rowcount == 0:
+                return None
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateChannelError(
+            tr(f"'{name}' 이름의 채널이 이미 있습니다.", f"You already have a channel named '{name}'.")
+        ) from exc
+    return get_slack_channel(channel_id, owner_id)
 
 
 def delete_slack_channel(channel_id: int, owner_id: int) -> bool:

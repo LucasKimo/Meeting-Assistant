@@ -535,7 +535,7 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate, rev
             <h1 id="title-home" className="chat-title" tabIndex={-1}>
               What should we recall?
             </h1>
-            {composer}
+            {/* Suggestions first, then the input box under them. */}
             <ul className="suggestions" aria-label="Suggestions">
               {suggestions.map((s) => (
                 <li key={s.label}>
@@ -546,6 +546,7 @@ export function ChatPage({ meetingId, meetings, onSelectMeeting, onNavigate, rev
                 </li>
               ))}
             </ul>
+            {composer}
           </div>
         ) : (
           <>

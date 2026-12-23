@@ -101,7 +101,14 @@ class TranscribeResponse(BaseModel):
 
 class SlackChannelCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=50)
+    description: str = Field("", max_length=200)  # 선택. 목록에서 이름 옆에 보임
     webhook_url: str = Field(..., min_length=1, max_length=1000)  # Teams Workflows 주소는 길어서 넉넉히
+
+
+class SlackChannelUpdate(BaseModel):
+    """Settings ▸ Slack ▸ Edit: 이름과 설명만(웹훅 주소는 바꾸지 않음)."""
+    name: str = Field(..., min_length=1, max_length=50)
+    description: str = Field("", max_length=200)
 
 
 class SlackSendRequest(BaseModel):
